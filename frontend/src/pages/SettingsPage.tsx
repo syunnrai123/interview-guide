@@ -82,7 +82,8 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
   // 管理员维护全局 LLM 配置；普通用户只读查看，账号信息管理对所有人开放
   const canEditSettings = !isOrdinaryUser;
   const showAccountTab = authEnabled;
-  const [activeTab, setActiveTab] = useState<'providers' | 'accounts'>('providers');
+  const [activeTab, setActiveTab] = useState<'providers' | 'accounts'>(
+    isOrdinaryUser ? 'accounts' : 'providers');
   const [presets, setPresets] = useState<Map<string, ProviderPreset>>(() => new Map());
   const [providers, setProviders] = useState<ProviderItem[]>([]);
   const [defaultProviderId, setDefaultProviderId] = useState('');

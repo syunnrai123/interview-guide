@@ -86,10 +86,11 @@ test('缺失认证开关时拒绝进入业务页面，明确关闭认证后才�
 });
 
 for (const { mode, authEnabled, admin, canInterview } of [
-  { mode: '普通用户', authEnabled: true, admin: false, canInterview: false },
+  { mode: '普通用户', authEnabled: true, admin: false, canInterview: true },
   { mode: '管理员', authEnabled: true, admin: true, canInterview: true },
   { mode: '单人模式', authEnabled: false, admin: false, canInterview: true },
 ]) {
+  // 面试模块已按登录账号隔离并对普通用户开放，简历列表对所有人显示面试信息
   test(`${mode}简历列表和删除提示${canInterview ? '显示' : '隐藏'}面试信息`, async ({ page }) => {
     await page.route('https://cdn.jsdelivr.net/**', route => route.abort());
     await page.route('**/api/auth/config', route =>
