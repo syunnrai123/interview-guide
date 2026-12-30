@@ -1,6 +1,6 @@
 /*
  * AI Interview Platform - Backend Application
- * Spring Boot 4.1 + Java 25 + Spring AI 2.0 + PostgreSQL + pgvector + RustFS + Redis
+ * Spring Boot 4.2 + Java 25 + Spring AI 2.1 + PostgreSQL + pgvector + RustFS + Redis
  */
 
 plugins {
@@ -40,9 +40,9 @@ dependencies {
     // spring-ai-agent-utils BOM (version alignment)
     implementation platform(libs.spring.ai.agent.utils.bom)
 
-    // Spring AI 2.0 - OpenAI兼容模式 (阿里云DashScope)
+    // Spring AI 2.1 - OpenAI兼容模式 (阿里云DashScope)
     implementation "org.springframework.ai:spring-ai-starter-model-openai:${libs.versions.springAi.get()}"
-    // Spring AI 2.0 - PostgreSQL Vector Store (pgvector)
+    // Spring AI 2.1 - PostgreSQL Vector Store (pgvector)
     implementation "org.springframework.ai:spring-ai-starter-vector-store-pgvector:${libs.versions.springAi.get()}"
     // spring-ai-agent-utils core library
     implementation libs.spring.ai.agent.utils
@@ -69,11 +69,6 @@ dependencies {
     // PDF导出 - iText 8
     implementation "com.itextpdf:itext-core:${libs.versions.itext.get()}"
     implementation "com.itextpdf:font-asian:${libs.versions.itext.get()}"
-
-    // Aliyun DashScope SDK for Qwen3 ASR/TTS (replaces NLS SDK)
-    implementation('com.alibaba:dashscope-sdk-java:2.22.7') {
-        exclude group: 'org.slf4j', module: 'slf4j-simple' // 使用 Spring Boot 的 Logback
-    }
 
     // Jakarta annotation for Java 21+ (replaces javax.annotation)
     implementation 'jakarta.annotation:jakarta.annotation-api:2.1.1'
