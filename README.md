@@ -134,6 +134,7 @@ InterviewGuide 是一个集成了简历分析、模拟面试（文字 + 语音�
 
 - **多 Provider 管理**：内置 DashScope、LM Studio、Kimi、DeepSeek、GLM 等 OpenAI 兼容 Provider 配置。
 - **默认模型切换**：支持在设置页切换默认聊天模型和默认向量模型，不需要频繁修改源码配置。
+- **单一用途约束**：一个 Provider 只承担聊天或向量一种功能，同时填写两种模型会被拒绝；升级时存量“两者兼有”的记录自动拆成两条（向量侧 ID 追加 `-embedding`）。Provider ID 允许含斜杠（如 `BAAI/bge-m3`），测试连接按用途分别请求 `chat/completions` 或 `embeddings`，向量用途会校验实际输出维度。
 - **语音服务配置**：实时识别走 OpenAI Realtime 兼容协议（服务端 VAD 断句 + 实时字幕），语音合成走 OpenAI `/v1/audio/speech` 兼容端点（PCM 24 kHz）。设置页展示实际合成模型、音色、语速和采样率。
 - **配置存储**：聊天与向量 Provider 使用 PostgreSQL 持久化，API Key 加密存储。
 

@@ -190,6 +190,47 @@ class LlmProviderConfigServiceTest {
         }
 
         @Test
+        @DisplayName("createProvider 拒绝在同一条配置里同时填写聊天模型与向量模型")
+        void createProviderRejectsBothModels() {
+            when(properties.getProviders()).thenReturn(new HashMap<>());
+
+            CreateProviderRequest request = new CreateProviderRequest(
+                "probe", "http://localhost:1234", "key", "chat-model", "BAAI/bge-m3", null);
+
+            BusinessException exception = assertThrows(BusinessException.class,
+                () -> service.createProvider(request));
+
+            assertTrue(exception.getMessage().contains("只承担一种功能"));
+        }
+
+        @Test
+        @DisplayName("含斜杠的 Provider ID 可以只配置向量模型，不再强制填写聊天模型")
+        void createEmbeddingOnlyProviderWithSlashId(@TempDir Path tempDir) throws IOException {
+            Path yamlFile = tempDir.resolve("providers.yml");
+            Path envFile = tempDir.resolve(".env");
+            Files.writeString(envFile, "");
+            when(properties.getConfigYamlPath()).thenReturn(yamlFile.toString());
+            when(properties.getConfigEnvPath()).thenReturn(envFile.toString());
+            LlmProviderConfigService yamlService = new LlmProviderConfigService(
+                properties, registry, voiceProperties, asrService, ttsService);
+            Map<String, LlmProviderProperties.ProviderConfig> providers = new LinkedHashMap<>();
+            when(properties.getProviders()).thenReturn(providers);
+
+            yamlService.createProvider(new CreateProviderRequest(
+                "BAAI/bge-m3", "https://api.siliconflow.cn/v1", "key", null, "BAAI/bge-m3", 1024, true, null));
+
+            LlmProviderProperties.ProviderConfig config = providers.get("BAAI/bge-m3");
+            assertNull(config.getModel());
+            assertEquals("BAAI/bge-m3", config.getEmbeddingModel());
+            assertTrue(config.getSupportsEmbedding());
+            String content = Files.readString(yamlFile, StandardCharsets.UTF_8);
+            assertFalse(content.contains("model: null"));
+            assertTrue(content.contains("embedding-model: BAAI/bge-m3"));
+            // 斜杠不能出现在环境变量名中
+            assertTrue(Files.readString(envFile, StandardCharsets.UTF_8).contains("PROVIDER_BAAI_BGE_M3_API_KEY=key"));
+        }
+
+        @Test
         @DisplayName("updateProvider 允许清空 embedding model")
         void updateProviderAllowsClearingEmbeddingModel() {
             Map<String, LlmProviderProperties.ProviderConfig> providers = new LinkedHashMap<>();
@@ -268,6 +309,21 @@ class LlmProviderConfigServiceTest {
 
             assertEquals(ErrorCode.PROVIDER_NOT_FOUND.getCode(), exception.getCode());
             verify(properties, never()).setDefaultProvider("unknown");
+            verify(registry, never()).reload();
+        }
+
+        @Test
+        @DisplayName("updateDefaultProvider 拒绝只配置向量模型的 provider")
+        void updateDefaultProviderRejectsEmbeddingOnlyProvider() {
+            Map<String, LlmProviderProperties.ProviderConfig> providers = new LinkedHashMap<>();
+            providers.put("bge", createProviderConfig("https://example.com/v1", "key", null, "BAAI/bge-m3"));
+            when(properties.getProviders()).thenReturn(providers);
+
+            BusinessException exception = assertThrows(BusinessException.class,
+                () -> service.updateDefaultProvider(new DefaultProviderDTO("bge")));
+
+            assertEquals(ErrorCode.BAD_REQUEST.getCode(), exception.getCode());
+            verify(properties, never()).setDefaultProvider("bge");
             verify(registry, never()).reload();
         }
 

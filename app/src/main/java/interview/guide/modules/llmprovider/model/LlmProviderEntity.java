@@ -33,7 +33,8 @@ public class LlmProviderEntity {
   @Column(name = "api_key_nonce", nullable = false, length = 64)
   private String apiKeyNonce;
 
-  @Column(nullable = false, length = 128)
+  // 用途单选：supportsEmbedding=false 时 model 为聊天模型；true 时 model 为空，只用 embeddingModel
+  @Column(length = 128)
   private String model;
 
   @Column(name = "embedding_model", length = 128)
@@ -42,6 +43,7 @@ public class LlmProviderEntity {
   @Column(name = "embedding_dimensions")
   private Integer embeddingDimensions;
 
+  // 用途标志：true 表示该 Provider 只承担向量模型，false 表示只承担聊天模型
   @Column(name = "supports_embedding", nullable = false)
   private boolean supportsEmbedding;
 

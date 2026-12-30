@@ -252,6 +252,11 @@ public class LlmProviderRegistry {
 
     private OpenAiChatModel buildChatModel(ProviderSnapshot config) {
         String providerId = config.id();
+        // 用途单选：向量用途的 Provider 没有聊天模型，不能走 chat/completions
+        if (isBlank(config.model())) {
+            throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED,
+                "Provider '" + providerId + "' 只配置了向量模型，不能作为聊天服务");
+        }
         log.info("[LlmProviderRegistry] Building ChatModel - Provider: {}, BaseUrl: {}, Model: {}",
                  providerId, config.baseUrl(), config.model());
 

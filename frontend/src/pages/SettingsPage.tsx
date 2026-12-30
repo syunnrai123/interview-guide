@@ -4,13 +4,14 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Settings, Plus, Trash2, Plug, CheckCircle, XCircle,
   Loader2, Eye, EyeOff, RefreshCw, Server, Edit2, Mic, Volume2, ChevronDown, Database, Users,
+  MessageSquare,
 } from 'lucide-react';
 import { llmProviderApi } from '../api/llmProvider';
 import AccountSettingsPanel from '../components/AccountSettingsPanel';
 import ConfirmDialog from '../components/ConfirmDialog';
 import type { UserSession } from '../types/auth';
 import type {
-  DefaultProvider, ProviderPreset, ProviderItem, CreateProviderRequest, UpdateProviderRequest,
+  DefaultProvider, ProviderPreset, ProviderItem, UpdateProviderRequest,
   ProviderTestResult, AsrConfig, TtsConfig, AsrConfigRequest, TtsConfigRequest,
 } from '../types/llmProvider';
 
@@ -42,6 +43,18 @@ const ACTION_BAR_CLASS = `mt-auto flex min-h-12 flex-wrap items-center gap-2 bor
 
 const ACTION_BUTTON_CLASS = `inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs
   font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50`;
+
+// 一个 Provider 只承担一种功能：聊天或向量
+type ProviderPurpose = 'chat' | 'embedding';
+
+// 提交时 baseUrl 与两个模型字段总是携带（空串表示清空），维度与温度按需携带
+type ProviderPayload = Required<Pick<UpdateProviderRequest, 'baseUrl' | 'supportsEmbedding' | 'model' | 'embeddingModel'>>
+  & Pick<UpdateProviderRequest, 'embeddingDimensions' | 'temperature'>;
+
+const PURPOSE_OPTIONS: { value: ProviderPurpose; label: string; description: string }[] = [
+  { value: 'chat', label: '聊天', description: '文本生成 / 对话' },
+  { value: 'embedding', label: '向量', description: '知识库向量化' },
+];
 
 function StatusBadge({ icon, children }: StatusBadgeProps) {
   return (
@@ -101,17 +114,19 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
   const [formId, setFormId] = useState('');
   const [formBaseUrl, setFormBaseUrl] = useState('');
   const [formApiKey, setFormApiKey] = useState('');
+  // 用途决定 formModel 是聊天模型还是向量模型，一条配置只有一个模型
+  const [formPurpose, setFormPurpose] = useState<ProviderPurpose>('chat');
   const [formModel, setFormModel] = useState('');
-  const [formEmbeddingModel, setFormEmbeddingModel] = useState('');
   const [formEmbeddingDimensions, setFormEmbeddingDimensions] = useState('1024');
-  const [formSupportsEmbedding, setFormSupportsEmbedding] = useState(false);
   const [formTemperature, setFormTemperature] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
   const [showModelDropdown, setShowModelDropdown] = useState(false);
-  const [showEmbeddingDropdown, setShowEmbeddingDropdown] = useState(false);
 
   // 当前表单 Provider ID 匹配的预设
   const currentPreset = presets.get(formId.toLowerCase());
+  const presetCandidates = formPurpose === 'embedding'
+    ? (currentPreset?.embeddingModel ? [currentPreset.embeddingModel] : [])
+    : (currentPreset?.models ?? []);
 
   // Test state
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -204,17 +219,43 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
   }, [rebuilding]);
 
   // --- Modal helpers ---
+  // 使用部署提供的预设填充连接参数；预设只有向量候选时直接切到向量用途，否则默认聊天用途
+  const applyPreset = (preset: ProviderPreset | undefined) => {
+    if (!preset) return;
+    setFormBaseUrl(preset.baseUrl);
+    setFormTemperature(preset.temperature?.toString() ?? '');
+    if (preset.embeddingModel && preset.models.length === 0) {
+      setFormPurpose('embedding');
+      setFormModel(preset.embeddingModel);
+      setFormEmbeddingDimensions(String(preset.embeddingDimensions ?? 1024));
+    } else {
+      setFormPurpose('chat');
+      setFormModel(preset.models[0] ?? '');
+    }
+  };
+
+  const handlePurposeChange = (purpose: ProviderPurpose) => {
+    setFormPurpose(purpose);
+    setShowModelDropdown(false);
+    if (!currentPreset) return;
+    const candidate = purpose === 'embedding' ? currentPreset.embeddingModel : currentPreset.models[0];
+    setFormModel(candidate ?? '');
+    if (purpose === 'embedding') {
+      setFormEmbeddingDimensions(String(currentPreset.embeddingDimensions ?? 1024));
+    }
+  };
+
   const openCreateModal = () => {
     setEditingProvider(null);
     setFormId('');
     setFormBaseUrl('');
     setFormApiKey('');
+    setFormPurpose('chat');
     setFormModel('');
     setFormTemperature('');
-    setFormEmbeddingModel('');
     setFormEmbeddingDimensions('1024');
-    setFormSupportsEmbedding(false);
     setShowApiKey(false);
+    setShowModelDropdown(false);
     setShowModal(true);
   };
 
@@ -223,12 +264,13 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
     setFormId(provider.id);
     setFormBaseUrl(provider.baseUrl);
     setFormApiKey('');
-    setFormModel(provider.model);
-    setFormEmbeddingModel(provider.embeddingModel || '');
+    const purpose: ProviderPurpose = provider.supportsEmbedding ? 'embedding' : 'chat';
+    setFormPurpose(purpose);
+    setFormModel((purpose === 'embedding' ? provider.embeddingModel : provider.model) ?? '');
     setFormEmbeddingDimensions(provider.embeddingDimensions != null ? String(provider.embeddingDimensions) : '1024');
-    setFormSupportsEmbedding(provider.supportsEmbedding);
     setFormTemperature(provider.temperature != null ? String(provider.temperature) : '');
     setShowApiKey(false);
+    setShowModelDropdown(false);
     setShowModal(true);
   };
 
@@ -238,38 +280,40 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
   };
 
   // --- CRUD handlers ---
+  const embeddingDimensionsValid = () => {
+    const value = parseInt(formEmbeddingDimensions.trim(), 10);
+    return Number.isFinite(value) && value > 0;
+  };
+
+  // 聊天用途只提交 model，向量用途只提交 embeddingModel；另一个传空串，后端据此清空
+  const buildPayload = (): ProviderPayload => {
+    const isEmbedding = formPurpose === 'embedding';
+    const payload: ProviderPayload = {
+      baseUrl: formBaseUrl.trim(),
+      supportsEmbedding: isEmbedding,
+      model: isEmbedding ? '' : formModel.trim(),
+      embeddingModel: isEmbedding ? formModel.trim() : '',
+    };
+    if (isEmbedding) {
+      payload.embeddingDimensions = parseInt(formEmbeddingDimensions.trim(), 10);
+    }
+    const temperature = parseFloat(formTemperature.trim());
+    if (!isNaN(temperature)) payload.temperature = temperature;
+    return payload;
+  };
+
   const handleCreate = async () => {
     if (!formId.trim() || !formBaseUrl.trim() || !formApiKey.trim() || !formModel.trim()) {
       showToast('请填写必填字段', 'error');
       return;
     }
-    if (formSupportsEmbedding && !formEmbeddingModel.trim()) {
-      showToast('支持向量化时需要填写向量模型，例如 GLM 填 embedding-3', 'error');
-      return;
-    }
-    const embeddingDimensions = parseInt(formEmbeddingDimensions.trim(), 10);
-    if (formSupportsEmbedding && (!Number.isFinite(embeddingDimensions) || embeddingDimensions <= 0)) {
+    if (formPurpose === 'embedding' && !embeddingDimensionsValid()) {
       showToast('向量维度必须为正整数，当前 pgvector 表为 1024 维', 'error');
       return;
     }
     setSaving(true);
     try {
-      const data: CreateProviderRequest = {
-        id: formId.trim(),
-        baseUrl: formBaseUrl.trim(),
-        apiKey: formApiKey.trim(),
-        model: formModel.trim(),
-        supportsEmbedding: formSupportsEmbedding,
-      };
-      if (formEmbeddingModel.trim()) {
-        data.embeddingModel = formEmbeddingModel.trim();
-        data.embeddingDimensions = embeddingDimensions;
-      }
-      if (formTemperature.trim()) {
-        const temp = parseFloat(formTemperature.trim());
-        if (!isNaN(temp)) data.temperature = temp;
-      }
-      await llmProviderApi.create(data);
+      await llmProviderApi.create({ id: formId.trim(), apiKey: formApiKey.trim(), ...buildPayload() });
       showToast('Provider 创建成功');
       closeModal();
       await loadData();
@@ -287,34 +331,16 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
       showToast('请填写必填字段', 'error');
       return;
     }
-    if (formSupportsEmbedding && !formEmbeddingModel.trim()) {
-      showToast('支持向量化时需要填写向量模型，例如 GLM 填 embedding-3', 'error');
-      return;
-    }
-    const embeddingDimensions = parseInt(formEmbeddingDimensions.trim(), 10);
-    if (formSupportsEmbedding && (!Number.isFinite(embeddingDimensions) || embeddingDimensions <= 0)) {
+    if (formPurpose === 'embedding' && !embeddingDimensionsValid()) {
       showToast('向量维度必须为正整数，当前 pgvector 表为 1024 维', 'error');
       return;
     }
     setSaving(true);
     try {
-      const data: UpdateProviderRequest = {
-        baseUrl: formBaseUrl.trim(),
-        model: formModel.trim(),
-        embeddingModel: formEmbeddingModel.trim(),
-        supportsEmbedding: formSupportsEmbedding,
-      };
-      if (formSupportsEmbedding) {
-        data.embeddingDimensions = embeddingDimensions;
-      }
-      if (formApiKey.trim()) {
-        data.apiKey = formApiKey.trim();
-      }
-      if (formTemperature.trim()) {
-        const temp = parseFloat(formTemperature.trim());
-        if (!isNaN(temp)) data.temperature = temp;
-      }
-      await llmProviderApi.update(editingProvider.id, data);
+      const payload = buildPayload();
+      const apiKey = formApiKey.trim();
+      // 编辑时留空表示不修改 API Key
+      await llmProviderApi.update(editingProvider.id, apiKey ? { ...payload, apiKey } : payload);
       showToast('Provider 更新成功');
       closeModal();
       await loadData();
@@ -616,8 +642,11 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                   {providers.map((provider, index) => {
                     const isGlobalDefault = isGlobalDefaultProvider(provider.id);
                     const isEmbeddingDefault = isDefaultEmbeddingProvider(provider.id);
+                    const isEmbedding = provider.supportsEmbedding;
+                    const canUseEmbedding = isEmbedding && !!provider.embeddingModel;
                     const retryRebuild = embeddingStatus?.embeddingRebuildFailed && embeddingStatus.pendingEmbeddingProvider === provider.id;
-                    const canUseEmbedding = provider.supportsEmbedding && !!provider.embeddingModel;
+                    const purposeLabel = isEmbedding ? '向量（知识库向量化）' : '聊天（文本生成 / 对话）';
+                    const purposeModel = isEmbedding ? provider.embeddingModel : provider.model;
 
                     return (
                     <motion.div
@@ -631,13 +660,15 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                       <div className="mb-4 flex items-start justify-between gap-3">
                         <div className="flex min-w-0 items-center gap-3">
                           <div className={ICON_WRAP_CLASS}>
-                            <Server className="h-4 w-4" />
+                            {isEmbedding ? <Database className="h-4 w-4" /> : <MessageSquare className="h-4 w-4" />}
                           </div>
                           <div className="min-w-0">
                             <h3 className="truncate text-sm font-semibold text-slate-800 dark:text-white">
                               {provider.id}
                             </h3>
-                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">聊天/向量 Provider</p>
+                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                              {isEmbedding ? '向量模型服务' : '聊天模型服务'}
+                            </p>
                           </div>
                         </div>
                         <div className="flex flex-col items-end gap-1">
@@ -653,15 +684,13 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                       {/* Card details */}
                       <dl className={DETAILS_CLASS}>
                         <ConfigRow label="Base URL" value={provider.baseUrl} title={provider.baseUrl} emphasis />
-                        <ConfigRow label="聊天模型" value={provider.model} title={provider.model} emphasis />
+                        <ConfigRow label="用途" value={purposeLabel} />
                         <ConfigRow
-                          label="向量模型"
-                          value={canUseEmbedding ? '支持' : '不支持'}
-                          title={canUseEmbedding ? provider.embeddingModel ?? '' : '不能用于知识库向量化'}
+                          label={isEmbedding ? '向量模型' : '聊天模型'}
+                          value={purposeModel ?? '未配置'}
+                          title={purposeModel ?? undefined}
+                          emphasis={isEmbedding ? isEmbeddingDefault : isGlobalDefault}
                         />
-                        {provider.embeddingModel && (
-                          <ConfigRow label="实际向量" value={provider.embeddingModel} title={provider.embeddingModel} emphasis={isEmbeddingDefault} />
-                        )}
                         {canUseEmbedding && (
                           <ConfigRow label="向量维度" value={`${provider.embeddingDimensions ?? 1024} 维`} emphasis={isEmbeddingDefault} />
                         )}
@@ -723,9 +752,9 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                           </button>
                           <button
                             onClick={() => handleSetDefault(provider.id)}
-                            disabled={isGlobalDefault || settingDefault}
+                            disabled={isGlobalDefault || isEmbedding || settingDefault}
                             className={`${ACTION_BUTTON_CLASS} text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20 disabled:hover:bg-transparent dark:disabled:hover:bg-transparent`}
-                            title="设为默认文字服务"
+                            title={isEmbedding ? '向量用途的 Provider 不能作为默认聊天服务' : '设为默认文字服务'}
                           >
                             <Plug className="w-3.5 h-3.5" />
                             设为文字
@@ -734,7 +763,7 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                             onClick={() => handleSetEmbeddingDefault(provider)}
                             disabled={!canUseEmbedding || isEmbeddingDefault || rebuilding || settingEmbeddingDefault}
                             className={`${ACTION_BUTTON_CLASS} text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-900/20 disabled:hover:bg-transparent dark:disabled:hover:bg-transparent`}
-                            title={canUseEmbedding ? undefined : '该 Provider 不支持 Embedding'}
+                            title={canUseEmbedding ? undefined : '聊天用途的 Provider 不能作为向量服务'}
                           >
                             <Database className="w-3.5 h-3.5" />
                             {retryRebuild ? '重试重建' : '设为向量'}
@@ -928,21 +957,13 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                       onChange={(e) => {
                         const newId = e.target.value;
                         setFormId(newId);
-                        // 使用部署提供的预设填充模型和连接参数
+                        // 使用部署提供的预设填充连接参数与候选模型
                         if (!editingProvider) {
-                          const preset = presets.get(newId.toLowerCase());
-                          if (preset) {
-                            setFormBaseUrl(preset.baseUrl);
-                            setFormModel(preset.models[0] ?? '');
-                            setFormTemperature(preset.temperature?.toString() ?? '');
-                            setFormSupportsEmbedding(!!preset.embeddingModel);
-                            setFormEmbeddingModel(preset.embeddingModel ?? '');
-                            setFormEmbeddingDimensions(String(preset.embeddingDimensions ?? 1024));
-                          }
+                          applyPreset(presets.get(newId.toLowerCase()));
                         }
                       }}
                       disabled={!!editingProvider}
-                      placeholder="例如: dashscope, deepseek, glm, kimi"
+                      placeholder="例如: dashscope、dashscope-embedding、BAAI/bge-m3"
                       className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600
                         bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white
                         placeholder:text-slate-400 focus:outline-none focus:ring-2
@@ -999,10 +1020,53 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                     </div>
                   </div>
 
-                  {/* Chat Model */}
+                  {/* 用途：一个 Provider 只承担一种功能 */}
                   <div>
                     <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                      聊天模型 <span className="text-red-500">*</span>
+                      用途 <span className="text-red-500">*</span>
+                    </label>
+                    <div role="radiogroup" aria-label="Provider 用途" className="grid grid-cols-2 gap-2">
+                      {PURPOSE_OPTIONS.map((option) => {
+                        const selected = formPurpose === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            onClick={() => handlePurposeChange(option.value)}
+                            className={`flex items-center gap-3 rounded-xl border px-4 py-2.5 text-left transition-colors ${
+                              selected
+                                ? 'border-primary-400 bg-primary-50 dark:bg-primary-900/30'
+                                : 'border-slate-200 hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            {option.value === 'embedding'
+                              ? <Database className="h-4 w-4 flex-shrink-0 text-primary-600 dark:text-primary-300" />
+                              : <MessageSquare className="h-4 w-4 flex-shrink-0 text-primary-600 dark:text-primary-300" />}
+                            <span>
+                              <span className={`block text-sm font-medium ${
+                                selected ? 'text-primary-700 dark:text-primary-300' : 'text-slate-700 dark:text-slate-200'
+                              }`}>
+                                {option.label}
+                              </span>
+                              <span className="block text-xs text-slate-400 dark:text-slate-500">{option.description}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {editingProvider && formPurpose !== (editingProvider.supportsEmbedding ? 'embedding' : 'chat') && (
+                      <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400">
+                        切换用途后原{editingProvider.supportsEmbedding ? '向量' : '聊天'}模型会被清空，请重新填写{formPurpose === 'embedding' ? '向量' : '聊天'}模型名
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Model：按用途只填一个模型 */}
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      {formPurpose === 'embedding' ? '向量模型' : '聊天模型'} <span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
                       <input
@@ -1012,15 +1076,17 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                           setFormModel(e.target.value);
                           setShowModelDropdown(false);
                         }}
-                        onFocus={() => currentPreset && setShowModelDropdown(true)}
+                        onFocus={() => presetCandidates.length > 0 && setShowModelDropdown(true)}
                         onBlur={() => setTimeout(() => setShowModelDropdown(false), 150)}
-                        placeholder={currentPreset ? '从下拉列表选择或输入自定义聊天模型名' : '输入服务商提供的聊天模型 ID'}
+                        placeholder={formPurpose === 'embedding'
+                          ? (presetCandidates.length > 0 ? '从下拉列表选择或输入自定义向量模型名' : '输入服务商提供的向量模型 ID，例如 BAAI/bge-m3')
+                          : (presetCandidates.length > 0 ? '从下拉列表选择或输入自定义聊天模型名' : '输入服务商提供的聊天模型 ID')}
                         className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600
                           bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white
                           placeholder:text-slate-400 focus:outline-none focus:ring-2
                           focus:ring-primary-500/50 focus:border-primary-400 transition-shadow"
                       />
-                      {currentPreset && (
+                      {presetCandidates.length > 0 && (
                         <button
                           type="button"
                           onClick={() => setShowModelDropdown(!showModelDropdown)}
@@ -1030,11 +1096,11 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                           <ChevronDown className="w-4 h-4" />
                         </button>
                       )}
-                      {showModelDropdown && currentPreset && (
+                      {showModelDropdown && presetCandidates.length > 0 && (
                         <div className="absolute z-10 mt-1 w-full bg-white dark:bg-slate-700
                           border border-slate-200 dark:border-slate-600 rounded-xl shadow-lg
                           max-h-60 overflow-auto">
-                          {currentPreset.models.map((m) => (
+                          {presetCandidates.map((m) => (
                             <button
                               key={m}
                               type="button"
@@ -1056,78 +1122,7 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                     </div>
                   </div>
 
-                  {/* Embedding Model */}
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between gap-3">
-                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-                        向量模型 <span className="text-slate-400 font-normal">(知识库向量化，例如 GLM 填 embedding-3)</span>
-                      </label>
-                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
-                        <input
-                          type="checkbox"
-                          checked={formSupportsEmbedding}
-                          onChange={(e) => {
-                            setFormSupportsEmbedding(e.target.checked);
-                            if (!e.target.checked) {
-                              setFormEmbeddingModel('');
-                              setFormEmbeddingDimensions('1024');
-                            }
-                          }}
-                          className="h-4 w-4 rounded border-slate-300 text-primary-600 focus:ring-primary-500"
-                        />
-                        支持 Embedding
-                      </label>
-                    </div>
-                    <div className="relative">
-                      <input
-                        type="text"
-                        value={formEmbeddingModel}
-                        onChange={(e) => {
-                          setFormEmbeddingModel(e.target.value);
-                          setShowEmbeddingDropdown(false);
-                        }}
-                        onFocus={() => formSupportsEmbedding && currentPreset?.embeddingModel && setShowEmbeddingDropdown(true)}
-                        onBlur={() => setTimeout(() => setShowEmbeddingDropdown(false), 150)}
-                        disabled={!formSupportsEmbedding}
-                        placeholder={formSupportsEmbedding
-                          ? (currentPreset?.embeddingModel ? '从下拉列表选择或输入自定义向量模型名' : '输入服务商提供的向量模型 ID')
-                          : '启用 Embedding 后填写'}
-                        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600
-                          bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white
-                          placeholder:text-slate-400 focus:outline-none focus:ring-2
-                          focus:ring-primary-500/50 focus:border-primary-400 transition-shadow
-                          disabled:cursor-not-allowed disabled:opacity-60"
-                      />
-                      {formSupportsEmbedding && currentPreset?.embeddingModel && (
-                        <button
-                          type="button"
-                          onClick={() => setShowEmbeddingDropdown(!showEmbeddingDropdown)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400
-                            hover:text-slate-600 dark:hover:text-slate-300 transition-colors"
-                        >
-                          <ChevronDown className="w-4 h-4" />
-                        </button>
-                      )}
-                      {formSupportsEmbedding && showEmbeddingDropdown && currentPreset?.embeddingModel && (
-                        <div className="absolute z-10 mt-1 w-full bg-white dark:bg-slate-700
-                          border border-slate-200 dark:border-slate-600 rounded-xl shadow-lg
-                          max-h-60 overflow-auto">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setFormEmbeddingModel(currentPreset.embeddingModel ?? '');
-                              setShowEmbeddingDropdown(false);
-                            }}
-                            className="w-full px-4 py-2.5 text-left font-mono text-sm hover:bg-primary-50 dark:hover:bg-slate-600"
-                          >
-                            {currentPreset.embeddingModel}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {formSupportsEmbedding && (
+                  {formPurpose === 'embedding' && (
                     <div>
                       <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                         向量维度 <span className="text-slate-400 font-normal">(必须与 pgvector 表一致，当前为 1024)</span>
@@ -1146,22 +1141,23 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                     </div>
                   )}
 
-                  {/* Temperature */}
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                      Temperature <span className="text-slate-400 font-normal">(可选, 默认 0.2)</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={formTemperature}
-                      onChange={(e) => setFormTemperature(e.target.value)}
-                      placeholder="例如: 0.2, 0.7, 1"
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600
-                        bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white
-                        placeholder:text-slate-400 focus:outline-none focus:ring-2
-                        focus:ring-primary-500/50 focus:border-primary-400 transition-shadow"
-                    />
-                  </div>
+                  {formPurpose === 'chat' && (
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        Temperature <span className="text-slate-400 font-normal">(可选, 默认 0.2)</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={formTemperature}
+                        onChange={(e) => setFormTemperature(e.target.value)}
+                        placeholder="例如: 0.2, 0.7, 1"
+                        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600
+                          bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white
+                          placeholder:text-slate-400 focus:outline-none focus:ring-2
+                          focus:ring-primary-500/50 focus:border-primary-400 transition-shadow"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {/* Modal actions */}

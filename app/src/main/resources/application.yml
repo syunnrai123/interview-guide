@@ -112,7 +112,8 @@ app:
     registration-enabled: ${APP_AUTH_REGISTRATION_ENABLED:false}
   ai:
     default-provider: ${APP_AI_DEFAULT_PROVIDER:dashscope}
-    default-embedding-provider: dashscope
+    # 一个 Provider 只承担一种功能：聊天与向量模型分别配置，dashscope-embedding 专用于知识库向量化
+    default-embedding-provider: dashscope-embedding
     embedding-dimensions: ${APP_AI_EMBEDDING_DIMENSIONS:1024}
     security:
       api-key-encryption-key: ${APP_AI_CONFIG_ENCRYPTION_KEY:}
@@ -130,6 +131,9 @@ app:
         api-key: ${AI_BAILIAN_API_KEY:}
         model: ${AI_MODEL:qwen3.8-flash}
         alternative-models: [qwen4-max]
+      dashscope-embedding:
+        base-url: ${AI_BAILIAN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+        api-key: ${AI_BAILIAN_API_KEY:}
         embedding-model: ${AI_EMBEDDING_MODEL:qwen3.7-text-embedding}
         embedding-dimensions: 1024
         supports-embedding: true
@@ -160,6 +164,9 @@ app:
         api-key: ${PROVIDER_GLM_API_KEY:}
         model: ${PROVIDER_GLM_MODEL:glm-5.3}
         alternative-models: [glm-5.3-flash]
+      glm-embedding:
+        base-url: https://open.bigmodel.cn/api/paas/v4
+        api-key: ${PROVIDER_GLM_API_KEY:}
         embedding-model: embedding-3
         embedding-dimensions: 1024
         supports-embedding: true

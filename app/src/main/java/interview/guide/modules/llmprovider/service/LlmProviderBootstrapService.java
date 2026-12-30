@@ -18,6 +18,9 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class LlmProviderBootstrapService {
 
+  // 配置同时声明聊天与向量模型时，向量模型拆到带该后缀的独立 Provider
+  static final String EMBEDDING_SUFFIX = "-embedding";
+
   private final LlmProviderProperties properties;
   private final LlmProviderRepository providerRepository;
   private final LlmGlobalSettingRepository globalSettingRepository;
@@ -40,41 +43,54 @@ public class LlmProviderBootstrapService {
     }
 
     providers.forEach((id, config) -> {
-      if (isBlank(id) || config == null || isBlank(config.getBaseUrl()) || isBlank(config.getModel())) {
+      if (isBlank(id) || config == null || isBlank(config.getBaseUrl())) {
         log.warn("Skip invalid provider seed: id={}", id);
         return;
       }
-      ApiKeyEncryptionService.EncryptedValue encrypted =
-          encryptionService.encrypt(config.getApiKey() != null ? config.getApiKey() : "");
-      boolean supportsEmbedding = Boolean.TRUE.equals(config.getSupportsEmbedding())
+      boolean embeddingPurpose = Boolean.TRUE.equals(config.getSupportsEmbedding())
           || !isBlank(config.getEmbeddingModel());
-
-      LlmProviderEntity entity = LlmProviderEntity.builder()
-          .id(id)
-          .baseUrl(config.getBaseUrl())
-          .apiKeyNonce(encrypted.nonce())
-          .apiKeyCiphertext(encrypted.ciphertext())
-          .model(config.getModel())
-          .embeddingModel(trimOrNull(config.getEmbeddingModel()))
-          .embeddingDimensions(resolveEmbeddingDimensions(config.getEmbeddingDimensions()))
-          .supportsEmbedding(supportsEmbedding)
-          .temperature(config.getTemperature())
-          .enabled(true)
-          .builtin(true)
-          .build();
-      providerRepository.save(entity);
+      boolean hasChatModel = !isBlank(config.getModel());
+      if (!hasChatModel && !embeddingPurpose) {
+        log.warn("Skip invalid provider seed: id={}", id);
+        return;
+      }
+      // 一个 Provider 只承担一种功能：配置同时声明聊天与向量模型时拆成两条
+      if (hasChatModel) {
+        providerRepository.save(buildEntity(id, config, false));
+      }
+      if (embeddingPurpose) {
+        providerRepository.save(buildEntity(hasChatModel ? id + EMBEDDING_SUFFIX : id, config, true));
+      }
     });
     log.info("Seeded {} LLM providers from application configuration", providerRepository.count());
+  }
+
+  private LlmProviderEntity buildEntity(String id, ProviderConfig config, boolean embeddingPurpose) {
+    ApiKeyEncryptionService.EncryptedValue encrypted =
+        encryptionService.encrypt(config.getApiKey() != null ? config.getApiKey() : "");
+    return LlmProviderEntity.builder()
+        .id(id)
+        .baseUrl(config.getBaseUrl())
+        .apiKeyNonce(encrypted.nonce())
+        .apiKeyCiphertext(encrypted.ciphertext())
+        .model(embeddingPurpose ? null : trimOrNull(config.getModel()))
+        .embeddingModel(embeddingPurpose ? trimOrNull(config.getEmbeddingModel()) : null)
+        .embeddingDimensions(embeddingPurpose ? resolveEmbeddingDimensions(config.getEmbeddingDimensions()) : null)
+        .supportsEmbedding(embeddingPurpose)
+        .temperature(config.getTemperature())
+        .enabled(true)
+        .builtin(true)
+        .build();
   }
 
   private void ensureGlobalSetting() {
     if (globalSettingRepository.existsById(LlmGlobalSettingEntity.SINGLETON_ID)) {
       return;
     }
-    String defaultChatProvider = resolveExistingProvider(
+    String defaultChatProvider = resolveExistingChatProvider(
         properties.getDefaultProvider(),
-        providerRepository.findAll().stream().findFirst().map(LlmProviderEntity::getId).orElse("dashscope")
-    );
+        providerRepository.findAll().stream().filter(this::canProvideChat).findFirst()
+            .map(LlmProviderEntity::getId).orElse("dashscope"));
     String configuredEmbeddingProvider = !isBlank(properties.getDefaultEmbeddingProvider())
         ? properties.getDefaultEmbeddingProvider()
         : defaultChatProvider;
@@ -89,8 +105,9 @@ public class LlmProviderBootstrapService {
         defaultChatProvider, defaultEmbeddingProvider);
   }
 
-  private String resolveExistingProvider(String preferredProvider, String fallbackProvider) {
-    if (!isBlank(preferredProvider) && providerRepository.existsById(preferredProvider)) {
+  private String resolveExistingChatProvider(String preferredProvider, String fallbackProvider) {
+    if (!isBlank(preferredProvider)
+        && providerRepository.findById(preferredProvider).filter(this::canProvideChat).isPresent()) {
       return preferredProvider;
     }
     return fallbackProvider;
@@ -105,6 +122,10 @@ public class LlmProviderBootstrapService {
             .findFirst()
             .map(LlmProviderEntity::getId)
             .orElse(fallbackProvider));
+  }
+
+  private boolean canProvideChat(LlmProviderEntity provider) {
+    return !isBlank(provider.getModel());
   }
 
   private boolean canProvideEmbedding(LlmProviderEntity provider) {

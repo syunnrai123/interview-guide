@@ -12,24 +12,27 @@ import type {
   TtsConfigRequest,
 } from '../types/llmProvider';
 
+// Provider ID 允许含斜杠（如 BAAI/bge-m3），拼进路径前必须编码
+const providerPath = (id: string) => `/api/llm-provider/${encodeURIComponent(id)}`;
+
 export const llmProviderApi = {
   presets: () => request.get<Record<string, ProviderPreset>>('/api/llm-provider/catalog/presets'),
 
   list: () => request.get<ProviderItem[]>('/api/llm-provider/list'),
 
-  get: (id: string) => request.get<ProviderItem>(`/api/llm-provider/${id}`),
+  get: (id: string) => request.get<ProviderItem>(providerPath(id)),
 
   create: (data: CreateProviderRequest) =>
     request.post<void>('/api/llm-provider', data),
 
   update: (id: string, data: UpdateProviderRequest) =>
-    request.put<void>(`/api/llm-provider/${id}`, data),
+    request.put<void>(providerPath(id), data),
 
   delete: (id: string) =>
-    request.delete<void>(`/api/llm-provider/${id}`),
+    request.delete<void>(providerPath(id)),
 
   test: (id: string) =>
-    request.post<ProviderTestResult>(`/api/llm-provider/${id}/test`),
+    request.post<ProviderTestResult>(`${providerPath(id)}/test`),
 
   reload: () =>
     request.post<void>('/api/llm-provider/reload'),

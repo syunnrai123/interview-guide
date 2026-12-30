@@ -31,11 +31,17 @@ import org.springframework.boot.http.client.HttpClientSettings;
 import org.springframework.boot.http.client.InetAddressFilter;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -62,6 +68,10 @@ import java.util.regex.Pattern;
 @Service
 @Slf4j
 public class LlmProviderConfigService {
+
+  // pgvector 表固定为 1024 维，向量用途的 Provider 只有输出该维度才能用于知识库
+  private static final int INDEX_EMBEDDING_DIMENSIONS = 1024;
+  private static final ObjectMapper JSON = JsonMapper.builder().build();
 
   private final LlmProviderProperties properties;
   private final LlmProviderRegistry registry;
@@ -140,12 +150,22 @@ public class LlmProviderConfigService {
     Map<String, ProviderPresetResponse> presets = new LinkedHashMap<>();
     if (properties.getProviders() == null) return presets;
     properties.getProviders().forEach((id, config) -> {
+      if (config == null) return;
+      // 聊天用途的预设提供候选聊天模型，向量用途的预设提供候选向量模型，二者可以只存在其一
       var models = new LinkedHashSet<String>();
-      if (config == null || trimOrNull(config.getModel()) == null) return;
-      models.add(config.getModel());
-      models.addAll(config.getAlternativeModels());
+      if (trimOrNull(config.getModel()) != null) {
+        models.add(config.getModel());
+      }
+      if (config.getAlternativeModels() != null) {
+        models.addAll(config.getAlternativeModels());
+      }
+      boolean embeddingPurpose = Boolean.TRUE.equals(config.getSupportsEmbedding())
+          || trimOrNull(config.getEmbeddingModel()) != null;
+      if (models.isEmpty() && !embeddingPurpose) return;
       presets.put(id, new ProviderPresetResponse(config.getBaseUrl(), List.copyOf(models),
-          config.getEmbeddingModel(), config.getEmbeddingDimensions(), config.getTemperature()));
+          embeddingPurpose ? config.getEmbeddingModel() : null,
+          embeddingPurpose ? resolveEmbeddingDimensions(config.getEmbeddingDimensions()) : null,
+          config.getTemperature()));
     });
     return presets;
   }
@@ -157,19 +177,22 @@ public class LlmProviderConfigService {
         Map<String, ProviderConfig> providers = properties.getProviders();
         if (providers == null) return List.of();
         return providers.entrySet().stream()
-            .map(e -> ProviderDTO.builder()
-                .id(e.getKey())
-                .baseUrl(e.getValue().getBaseUrl())
-                .maskedApiKey(maskApiKey(e.getValue().getApiKey()))
-                .model(e.getValue().getModel())
-                .embeddingModel(e.getValue().getEmbeddingModel())
-                .embeddingDimensions(resolveEmbeddingDimensions(e.getValue().getEmbeddingDimensions()))
-                .supportsEmbedding(Boolean.TRUE.equals(e.getValue().getSupportsEmbedding())
-                    || trimOrNull(e.getValue().getEmbeddingModel()) != null)
-                .temperature(e.getValue().getTemperature())
-                .defaultChatProvider(e.getKey().equals(properties.getDefaultProvider()))
-                .defaultEmbeddingProvider(e.getKey().equals(properties.getDefaultEmbeddingProvider()))
-                .build())
+            .map(e -> {
+              boolean embeddingPurpose = legacyEmbeddingPurpose(e.getValue());
+              return ProviderDTO.builder()
+                  .id(e.getKey())
+                  .baseUrl(e.getValue().getBaseUrl())
+                  .maskedApiKey(maskApiKey(e.getValue().getApiKey()))
+                  .model(e.getValue().getModel())
+                  .embeddingModel(e.getValue().getEmbeddingModel())
+                  .embeddingDimensions(onlyForEmbedding(embeddingPurpose,
+                      resolveEmbeddingDimensions(e.getValue().getEmbeddingDimensions())))
+                  .supportsEmbedding(embeddingPurpose)
+                  .temperature(e.getValue().getTemperature())
+                  .defaultChatProvider(e.getKey().equals(properties.getDefaultProvider()))
+                  .defaultEmbeddingProvider(e.getKey().equals(properties.getDefaultEmbeddingProvider()))
+                  .build();
+            })
             .toList();
       }
       LlmGlobalSettingEntity setting = getGlobalSettingOrThrow();
@@ -180,7 +203,8 @@ public class LlmProviderConfigService {
               .maskedApiKey(maskApiKey(decryptApiKey(provider)))
               .model(provider.getModel())
               .embeddingModel(provider.getEmbeddingModel())
-              .embeddingDimensions(resolveEmbeddingDimensions(provider.getEmbeddingDimensions()))
+              .embeddingDimensions(onlyForEmbedding(provider.isSupportsEmbedding(),
+                  resolveEmbeddingDimensions(provider.getEmbeddingDimensions())))
               .supportsEmbedding(provider.isSupportsEmbedding())
               .temperature(provider.getTemperature())
               .defaultChatProvider(provider.getId().equals(setting.getDefaultChatProviderId()))
@@ -197,15 +221,16 @@ public class LlmProviderConfigService {
     try {
       if (!isDatabaseBacked()) {
         ProviderConfig config = getLegacyProviderConfigOrThrow(id);
+        boolean embeddingPurpose = legacyEmbeddingPurpose(config);
         return ProviderDTO.builder()
             .id(id)
             .baseUrl(config.getBaseUrl())
             .maskedApiKey(maskApiKey(config.getApiKey()))
             .model(config.getModel())
             .embeddingModel(config.getEmbeddingModel())
-            .embeddingDimensions(resolveEmbeddingDimensions(config.getEmbeddingDimensions()))
-            .supportsEmbedding(Boolean.TRUE.equals(config.getSupportsEmbedding())
-                || trimOrNull(config.getEmbeddingModel()) != null)
+            .embeddingDimensions(onlyForEmbedding(embeddingPurpose,
+                resolveEmbeddingDimensions(config.getEmbeddingDimensions())))
+            .supportsEmbedding(embeddingPurpose)
             .temperature(config.getTemperature())
             .defaultChatProvider(id.equals(properties.getDefaultProvider()))
             .defaultEmbeddingProvider(id.equals(properties.getDefaultEmbeddingProvider()))
@@ -219,7 +244,8 @@ public class LlmProviderConfigService {
           .maskedApiKey(maskApiKey(decryptApiKey(provider)))
           .model(provider.getModel())
           .embeddingModel(provider.getEmbeddingModel())
-          .embeddingDimensions(resolveEmbeddingDimensions(provider.getEmbeddingDimensions()))
+          .embeddingDimensions(onlyForEmbedding(provider.isSupportsEmbedding(),
+              resolveEmbeddingDimensions(provider.getEmbeddingDimensions())))
           .supportsEmbedding(provider.isSupportsEmbedding())
           .temperature(provider.getTemperature())
           .defaultChatProvider(id.equals(setting.getDefaultChatProviderId()))
@@ -354,20 +380,20 @@ public class LlmProviderConfigService {
         createProviderLegacy(request);
         return;
       }
-      String providerId = trimOrNull(request.id());
+      String providerId = requireNonBlank(request.id(), "id");
       if (providerRepository.existsById(providerId)) {
         throw new BusinessException(ErrorCode.PROVIDER_ALREADY_EXISTS,
             "Provider '" + request.id() + "' 已存在");
       }
       String baseUrl = requireNonBlank(request.baseUrl(), "baseUrl");
-      String model = requireNonBlank(request.model(), "model");
       String apiKey = requireNonBlank(request.apiKey(), "apiKey");
+      String chatModel = trimOrNull(request.model());
       String embeddingModel = trimOrNull(request.embeddingModel());
-      Integer embeddingDimensions = resolveEmbeddingDimensions(request.embeddingDimensions());
-      boolean supportsEmbedding = request.supportsEmbedding() != null
-          ? request.supportsEmbedding()
-          : embeddingModel != null;
-      validateEmbeddingConfig(supportsEmbedding, embeddingModel, embeddingDimensions);
+      boolean embeddingPurpose = resolvePurpose(request.supportsEmbedding(), chatModel, embeddingModel);
+      Integer embeddingDimensions = embeddingPurpose
+          ? resolveEmbeddingDimensions(request.embeddingDimensions())
+          : null;
+      validateSinglePurpose(embeddingPurpose, chatModel, embeddingModel, embeddingDimensions);
 
       ApiKeyEncryptionService.EncryptedValue encrypted = encryptionService.encrypt(apiKey);
       providerRepository.save(LlmProviderEntity.builder()
@@ -375,16 +401,17 @@ public class LlmProviderConfigService {
           .baseUrl(baseUrl)
           .apiKeyNonce(encrypted.nonce())
           .apiKeyCiphertext(encrypted.ciphertext())
-          .model(model)
-          .embeddingModel(embeddingModel)
+          .model(embeddingPurpose ? null : chatModel)
+          .embeddingModel(embeddingPurpose ? embeddingModel : null)
           .embeddingDimensions(embeddingDimensions)
-          .supportsEmbedding(supportsEmbedding)
+          .supportsEmbedding(embeddingPurpose)
           .temperature(request.temperature())
           .enabled(true)
           .builtin(false)
           .build());
       invalidateAfterCommit();
-      log.info("Created provider: id={}, baseUrl={}, model={}", providerId, baseUrl, model);
+      log.info("Created provider: id={}, baseUrl={}, model={}", providerId, baseUrl,
+          embeddingPurpose ? embeddingModel : chatModel);
     } finally {
       rwLock.writeLock().unlock();
     }
@@ -405,39 +432,41 @@ public class LlmProviderConfigService {
       if (request.baseUrl() != null && trimmedBaseUrl == null) {
         throw new BusinessException(ErrorCode.BAD_REQUEST, "baseUrl 不能为空字符串");
       }
-      String trimmedModel = trimOrNull(request.model());
-      if (request.model() != null && trimmedModel == null) {
-        throw new BusinessException(ErrorCode.BAD_REQUEST, "model 不能为空字符串");
-      }
       String trimmedApiKey = trimOrNull(request.apiKey());
       if (request.apiKey() != null && trimmedApiKey == null) {
         throw new BusinessException(ErrorCode.BAD_REQUEST, "apiKey 不能为空字符串");
       }
 
+      // 用途未显式提交时：若本次改动了模型字段，则按改后的字段推断；否则沿用原用途。
+      // model / embeddingModel 传空串表示清空（切换用途时需要）
+      boolean embeddingPurpose = resolveUpdatePurpose(request, provider.isSupportsEmbedding());
+      String chatModel = request.model() != null
+          ? trimOrNull(request.model())
+          : trimOrNull(provider.getModel());
+      String embeddingModel = request.embeddingModel() != null
+          ? trimOrNull(request.embeddingModel())
+          : trimOrNull(provider.getEmbeddingModel());
+      Integer embeddingDimensions = embeddingPurpose
+          ? resolveEmbeddingDimensions(request.embeddingDimensions() != null
+              ? request.embeddingDimensions() : provider.getEmbeddingDimensions())
+          : null;
+      validateSinglePurpose(embeddingPurpose, chatModel, embeddingModel, embeddingDimensions);
+
       boolean changesIndex = (trimmedBaseUrl != null && !trimmedBaseUrl.equals(provider.getBaseUrl()))
-          || (request.embeddingModel() != null && !Objects.equals(trimOrNull(request.embeddingModel()), provider.getEmbeddingModel()))
-          || (request.embeddingDimensions() != null && !Objects.equals(request.embeddingDimensions(), provider.getEmbeddingDimensions()))
-          || (request.supportsEmbedding() != null && request.supportsEmbedding() != provider.isSupportsEmbedding());
+          || !Objects.equals(embeddingModel, trimOrNull(provider.getEmbeddingModel()))
+          || !Objects.equals(embeddingDimensions, onlyForEmbedding(provider.isSupportsEmbedding(),
+              resolveEmbeddingDimensions(provider.getEmbeddingDimensions())))
+          || embeddingPurpose != provider.isSupportsEmbedding();
       boolean rebuildingTarget = id.equals(setting.getPendingEmbeddingProvider()) && !setting.isEmbeddingRebuildFailed();
       if (changesIndex && (rebuildingTarget
           || (id.equals(setting.getDefaultEmbeddingProviderId()) && globalSettingRepository.hasIndexedChunks()))) {
         throw new BusinessException(ErrorCode.BAD_REQUEST, "该向量配置正在使用，请新增 Provider 后通过重建切换模型");
       }
       if (trimmedBaseUrl != null) provider.setBaseUrl(trimmedBaseUrl);
-      if (trimmedModel != null) provider.setModel(trimmedModel);
-      if (request.embeddingModel() != null) {
-        provider.setEmbeddingModel(trimOrNull(request.embeddingModel()));
-      }
-      if (request.embeddingDimensions() != null) {
-        provider.setEmbeddingDimensions(resolveEmbeddingDimensions(request.embeddingDimensions()));
-      }
-      if (request.supportsEmbedding() != null) {
-        provider.setSupportsEmbedding(request.supportsEmbedding());
-      }
-      validateEmbeddingConfig(
-          provider.isSupportsEmbedding(),
-          provider.getEmbeddingModel(),
-          resolveEmbeddingDimensions(provider.getEmbeddingDimensions()));
+      provider.setModel(chatModel);
+      provider.setEmbeddingModel(embeddingModel);
+      provider.setEmbeddingDimensions(embeddingDimensions);
+      provider.setSupportsEmbedding(embeddingPurpose);
       if (changesIndex && id.equals(setting.getDefaultEmbeddingProviderId())) {
         validateIndexTarget(provider);
         globalSettingRepository.advanceEmbeddingEpoch();
@@ -495,7 +524,11 @@ public class LlmProviderConfigService {
       if (providerId == null) {
         throw new BusinessException(ErrorCode.BAD_REQUEST, "defaultProvider 不能为空");
       }
-      getProviderEntityOrThrow(providerId);
+      LlmProviderEntity provider = getProviderEntityOrThrow(providerId);
+      if (trimOrNull(provider.getModel()) == null) {
+        throw new BusinessException(ErrorCode.BAD_REQUEST,
+            "Provider '" + providerId + "' 只配置了向量模型，不能作为默认聊天服务");
+      }
       LlmGlobalSettingEntity setting = getGlobalSettingOrThrow();
       setting.setDefaultChatProviderId(providerId);
       globalSettingRepository.save(setting);
@@ -622,23 +655,32 @@ public class LlmProviderConfigService {
 
   private void createProviderLegacy(CreateProviderRequest request) {
     Map<String, ProviderConfig> providers = getLegacyProvidersOrThrow();
-    if (providers.containsKey(request.id())) {
+    String providerId = requireNonBlank(request.id(), "id");
+    if (providers.containsKey(providerId)) {
       throw new BusinessException(ErrorCode.PROVIDER_ALREADY_EXISTS,
           "Provider '" + request.id() + "' 已存在");
     }
 
+    String chatModel = trimOrNull(request.model());
+    String embeddingModel = trimOrNull(request.embeddingModel());
+    boolean embeddingPurpose = resolvePurpose(request.supportsEmbedding(), chatModel, embeddingModel);
+    Integer embeddingDimensions = embeddingPurpose
+        ? resolveEmbeddingDimensions(request.embeddingDimensions())
+        : null;
+    validateSinglePurpose(embeddingPurpose, chatModel, embeddingModel, embeddingDimensions);
+
     ProviderConfig config = new ProviderConfig();
     config.setBaseUrl(request.baseUrl());
     config.setApiKey(request.apiKey());
-    config.setModel(request.model());
-    config.setEmbeddingModel(request.embeddingModel());
-    config.setEmbeddingDimensions(request.embeddingDimensions());
-    config.setSupportsEmbedding(request.supportsEmbedding());
+    config.setModel(embeddingPurpose ? null : chatModel);
+    config.setEmbeddingModel(embeddingPurpose ? embeddingModel : null);
+    config.setEmbeddingDimensions(embeddingDimensions);
+    config.setSupportsEmbedding(embeddingPurpose);
     config.setTemperature(request.temperature());
-    providers.put(request.id(), config);
+    providers.put(providerId, config);
 
-    String envKey = toEnvKey(request.id());
-    writeProviderToYaml(request.id(), config, envKey);
+    String envKey = toEnvKey(providerId);
+    writeProviderToYaml(providerId, config, envKey);
     writeEnvValue(envKey, request.apiKey());
     registry.reload();
   }
@@ -649,26 +691,27 @@ public class LlmProviderConfigService {
     if (request.baseUrl() != null && trimmedBaseUrl == null) {
       throw new BusinessException(ErrorCode.BAD_REQUEST, "baseUrl 不能为空字符串");
     }
-    String trimmedModel = trimOrNull(request.model());
-    if (request.model() != null && trimmedModel == null) {
-      throw new BusinessException(ErrorCode.BAD_REQUEST, "model 不能为空字符串");
-    }
     String trimmedApiKey = trimOrNull(request.apiKey());
     if (request.apiKey() != null && trimmedApiKey == null) {
       throw new BusinessException(ErrorCode.BAD_REQUEST, "apiKey 不能为空字符串");
     }
 
+    boolean embeddingPurpose = resolveUpdatePurpose(request, legacyEmbeddingPurpose(config));
+    String chatModel = request.model() != null ? trimOrNull(request.model()) : trimOrNull(config.getModel());
+    String embeddingModel = request.embeddingModel() != null
+        ? trimOrNull(request.embeddingModel())
+        : trimOrNull(config.getEmbeddingModel());
+    Integer embeddingDimensions = embeddingPurpose
+        ? resolveEmbeddingDimensions(request.embeddingDimensions() != null
+            ? request.embeddingDimensions() : config.getEmbeddingDimensions())
+        : null;
+    validateSinglePurpose(embeddingPurpose, chatModel, embeddingModel, embeddingDimensions);
+
     if (trimmedBaseUrl != null) config.setBaseUrl(trimmedBaseUrl);
-    if (trimmedModel != null) config.setModel(trimmedModel);
-    if (request.embeddingModel() != null) {
-      config.setEmbeddingModel(trimOrNull(request.embeddingModel()));
-    }
-    if (request.embeddingDimensions() != null) {
-      config.setEmbeddingDimensions(resolveEmbeddingDimensions(request.embeddingDimensions()));
-    }
-    if (request.supportsEmbedding() != null) {
-      config.setSupportsEmbedding(request.supportsEmbedding());
-    }
+    config.setModel(chatModel);
+    config.setEmbeddingModel(embeddingModel);
+    config.setEmbeddingDimensions(embeddingDimensions);
+    config.setSupportsEmbedding(embeddingPurpose);
     if (request.temperature() != null) {
       config.setTemperature(request.temperature());
     }
@@ -699,10 +742,19 @@ public class LlmProviderConfigService {
     if (providerId == null) {
       throw new BusinessException(ErrorCode.BAD_REQUEST, "defaultProvider 不能为空");
     }
-    getLegacyProviderConfigOrThrow(providerId);
+    ProviderConfig config = getLegacyProviderConfigOrThrow(providerId);
+    if (trimOrNull(config.getModel()) == null) {
+      throw new BusinessException(ErrorCode.BAD_REQUEST,
+          "Provider '" + providerId + "' 只配置了向量模型，不能作为默认聊天服务");
+    }
     properties.setDefaultProvider(providerId);
     writeDefaultProviderToYaml(providerId);
     registry.reload();
+  }
+
+  private boolean legacyEmbeddingPurpose(ProviderConfig config) {
+    return Boolean.TRUE.equals(config.getSupportsEmbedding())
+        || trimOrNull(config.getEmbeddingModel()) != null;
   }
 
   private ProviderRuntimeConfig toRuntimeConfig(ProviderConfig config) {
@@ -712,7 +764,7 @@ public class LlmProviderConfigService {
         config.getModel(),
         config.getEmbeddingModel(),
         resolveEmbeddingDimensions(config.getEmbeddingDimensions()),
-        Boolean.TRUE.equals(config.getSupportsEmbedding()) || trimOrNull(config.getEmbeddingModel()) != null,
+        legacyEmbeddingPurpose(config),
         config.getTemperature()
     );
   }
@@ -765,12 +817,20 @@ public class LlmProviderConfigService {
   }
 
   private List<String> buildConnectivityTestUrls(String baseUrl) {
+    return buildCandidateUrls(baseUrl, "chat/completions");
+  }
+
+  private List<String> buildEmbeddingTestUrls(String baseUrl) {
+    return buildCandidateUrls(baseUrl, "embeddings");
+  }
+
+  private List<String> buildCandidateUrls(String baseUrl, String endpoint) {
     String normalizedBaseUrl = ApiPathResolver.stripTrailingSlashes(baseUrl);
     LinkedHashSet<String> candidateUrls = new LinkedHashSet<>();
 
-    candidateUrls.add(normalizedBaseUrl + "/chat/completions");
+    candidateUrls.add(normalizedBaseUrl + "/" + endpoint);
     if (!ApiPathResolver.baseUrlContainsVersion(normalizedBaseUrl)) {
-      candidateUrls.add(normalizedBaseUrl + "/v1/chat/completions");
+      candidateUrls.add(normalizedBaseUrl + "/v1/" + endpoint);
     }
 
     return List.copyOf(candidateUrls);
@@ -784,6 +844,15 @@ public class LlmProviderConfigService {
         "content", "Reply with OK only."
     )));
     requestBody.put("max_tokens", 1);
+    return requestBody;
+  }
+
+  /** 与运行时 OpenAiEmbeddingOptions 保持一致，携带 dimensions，确保测试结果反映真实调用情况。 */
+  private Map<String, Object> buildEmbeddingTestRequestBody(String model, Integer dimensions) {
+    Map<String, Object> requestBody = new LinkedHashMap<>();
+    requestBody.put("model", model);
+    requestBody.put("input", List.of("向量模型连通性测试"));
+    requestBody.put("dimensions", resolveEmbeddingDimensions(dimensions));
     return requestBody;
   }
 
@@ -807,27 +876,60 @@ public class LlmProviderConfigService {
     if (!provider.isEnabled() || !provider.isSupportsEmbedding() || trimOrNull(provider.getEmbeddingModel()) == null) {
       throw new BusinessException(ErrorCode.BAD_REQUEST, "该 Provider 不支持 Embedding，不能作为默认向量服务");
     }
-    if (!Integer.valueOf(1024).equals(resolveEmbeddingDimensions(provider.getEmbeddingDimensions()))) {
-      throw new BusinessException(ErrorCode.BAD_REQUEST, "当前知识库索引要求 1024 维");
+    if (!Integer.valueOf(INDEX_EMBEDDING_DIMENSIONS).equals(resolveEmbeddingDimensions(provider.getEmbeddingDimensions()))) {
+      throw new BusinessException(ErrorCode.BAD_REQUEST, "当前知识库索引要求 " + INDEX_EMBEDDING_DIMENSIONS + " 维");
     }
   }
 
-  private void validateEmbeddingConfig(
-      boolean supportsEmbedding,
+  // ===== 用途单选：一个 Provider 只承担聊天或向量一种功能 =====
+
+  /** 创建时用途未显式给出，则按填写的向量模型推断。 */
+  private boolean resolvePurpose(Boolean requested, String chatModel, String embeddingModel) {
+    if (requested != null) {
+      return requested;
+    }
+    return trimOrNull(embeddingModel) != null;
+  }
+
+  /** 更新时用途未显式给出：本次改动了模型字段则按改后的字段推断，否则沿用原用途。 */
+  private boolean resolveUpdatePurpose(UpdateProviderRequest request, boolean currentPurpose) {
+    if (request.supportsEmbedding() != null) {
+      return request.supportsEmbedding();
+    }
+    if (request.model() == null && request.embeddingModel() == null) {
+      return currentPurpose;
+    }
+    return trimOrNull(request.embeddingModel()) != null;
+  }
+
+  private void validateSinglePurpose(
+      boolean embeddingPurpose,
+      String chatModel,
       String embeddingModel,
       Integer embeddingDimensions) {
-    String normalizedModel = trimOrNull(embeddingModel);
-    if (!supportsEmbedding) {
-      return;
-    }
-    if (normalizedModel == null) {
+    String chat = trimOrNull(chatModel);
+    String embedding = trimOrNull(embeddingModel);
+    if (chat != null && embedding != null) {
       throw new BusinessException(ErrorCode.BAD_REQUEST,
-          "支持 Embedding 的 Provider 必须填写 embeddingModel");
+          "一个 Provider 只承担一种功能，不能同时配置聊天模型和向量模型；如需两者请分别新增 Provider");
     }
-    // 模型名和自定义别名不能证明能力；实际支持情况由 Embedding 接口确认。
-    if (embeddingDimensions == null || embeddingDimensions <= 0) {
-      throw new BusinessException(ErrorCode.BAD_REQUEST, "向量维度必须为正整数");
+    if (embeddingPurpose) {
+      if (embedding == null) {
+        throw new BusinessException(ErrorCode.BAD_REQUEST,
+            "向量用途的 Provider 必须填写 embeddingModel");
+      }
+      // 模型名和自定义别名不能证明能力；实际支持情况由 Embedding 接口确认。
+      if (embeddingDimensions == null || embeddingDimensions <= 0) {
+        throw new BusinessException(ErrorCode.BAD_REQUEST, "向量维度必须为正整数");
+      }
+    } else if (chat == null) {
+      throw new BusinessException(ErrorCode.BAD_REQUEST,
+          "聊天用途的 Provider 必须填写 model");
     }
+  }
+
+  private Integer onlyForEmbedding(boolean embeddingPurpose, Integer dimensions) {
+    return embeddingPurpose ? dimensions : null;
   }
 
   private Integer resolveEmbeddingDimensions(Integer configuredDimensions) {
@@ -838,12 +940,26 @@ public class LlmProviderConfigService {
   }
 
   private String toEnvKey(String providerId) {
-    return "PROVIDER_" + providerId.toUpperCase().replace("-", "_") + "_API_KEY";
+    // Provider ID 允许含斜杠等字符（如 BAAI/bge-m3），环境变量名只保留字母数字
+    return "PROVIDER_" + providerId.toUpperCase().replaceAll("[^A-Z0-9]", "_") + "_API_KEY";
   }
 
   // ===== Provider test logic (called under read lock) =====
 
+  /**
+   * 按用途选择测试端点：聊天用途请求 chat/completions，向量用途请求 embeddings 并校验实际维度。
+   * 向量模型不能走 chat/completions，否则服务商会返回 400「Model does not exist」。
+   */
   private ProviderTestResult doTestProvider(ProviderRuntimeConfig config, String id) {
+    boolean embeddingPurpose = config.supportsEmbedding() && trimOrNull(config.embeddingModel()) != null;
+    String testModel = trimOrNull(embeddingPurpose ? config.embeddingModel() : config.model());
+    if (testModel == null) {
+      return ProviderTestResult.builder()
+          .success(false)
+          .message(embeddingPurpose ? "向量用途的 Provider 未配置向量模型" : "聊天用途的 Provider 未配置聊天模型")
+          .model(null)
+          .build();
+    }
     try {
       HttpClientSettings settings = HttpClientSettings.defaults()
           .withConnectTimeout(Duration.ofSeconds(5))
@@ -858,39 +974,45 @@ public class LlmProviderConfigService {
           .requestFactory(ClientHttpRequestFactoryBuilder.jdk().build(settings))
           .build();
 
-      Map<String, Object> requestBody = buildConnectivityTestRequestBody(config.model());
-
-      List<String> candidateUrls = buildConnectivityTestUrls(config.baseUrl());
+      List<String> candidateUrls = embeddingPurpose
+          ? buildEmbeddingTestUrls(config.baseUrl())
+          : buildConnectivityTestUrls(config.baseUrl());
+      Map<String, Object> requestBody = embeddingPurpose
+          ? buildEmbeddingTestRequestBody(testModel, config.embeddingDimensions())
+          : buildConnectivityTestRequestBody(testModel);
       String lastFailureMessage = "Unknown error";
 
       for (String targetUrl : candidateUrls) {
         try {
-          restClient.post()
+          ResponseEntity<String> response = restClient.post()
               .uri(URI.create(targetUrl))
               .body(requestBody)
               .retrieve()
               .toEntity(String.class);
+          if (embeddingPurpose) {
+            ProviderTestResult result = evaluateEmbeddingTest(response.getBody(), config, testModel);
+            if (result.success()) {
+              log.info("Provider embedding test succeeded: providerId={}, baseUrl={}, targetUrl={}, model={}, dimensions={}",
+                  id, config.baseUrl(), targetUrl, testModel, result.dimensions());
+            }
+            return result;
+          }
           log.info("Provider connectivity test succeeded: providerId={}, baseUrl={}, targetUrl={}, model={}",
-              id, config.baseUrl(), targetUrl, config.model());
+              id, config.baseUrl(), targetUrl, testModel);
           return ProviderTestResult.builder()
               .success(true)
               .message("连接成功")
-              .model(config.model())
+              .model(testModel)
               .build();
         } catch (RestClientResponseException e) {
           String responseBody = abbreviate(e.getResponseBodyAsString());
-          lastFailureMessage = String.format(
-              "HTTP %s on %s, body=%s",
-              e.getStatusCode().value(),
-              targetUrl,
-              responseBody
-          );
+          lastFailureMessage = describeUpstreamFailure(e, targetUrl, responseBody, embeddingPurpose);
           log.warn(
               "Provider connectivity test failed with response: providerId={}, baseUrl={}, targetUrl={}, model={}, status={}, body={}",
               id,
               config.baseUrl(),
               targetUrl,
-              config.model(),
+              testModel,
               e.getStatusCode().value(),
               responseBody,
               e
@@ -907,7 +1029,7 @@ public class LlmProviderConfigService {
               id,
               config.baseUrl(),
               targetUrl,
-              config.model(),
+              testModel,
               e.getMessage(),
               e
           );
@@ -916,16 +1038,76 @@ public class LlmProviderConfigService {
       return ProviderTestResult.builder()
           .success(false)
           .message("连接失败: " + lastFailureMessage)
-          .model(config.model())
+          .model(testModel)
           .build();
     } catch (Exception e) {
       log.warn("Provider connectivity test setup failed: providerId={}, baseUrl={}, model={}, error={}",
-          id, config.baseUrl(), config.model(), e.getMessage(), e);
+          id, config.baseUrl(), testModel, e.getMessage(), e);
       return ProviderTestResult.builder()
           .success(false)
           .message("连接失败: " + e.getMessage())
-          .model(config.model())
+          .model(testModel)
           .build();
+    }
+  }
+
+  private String describeUpstreamFailure(
+      RestClientResponseException e, String targetUrl, String responseBody, boolean embeddingPurpose) {
+    String failure = String.format("HTTP %s on %s, body=%s", e.getStatusCode().value(), targetUrl, responseBody);
+    // 400/404 多为模型与服务类型不匹配：向量模型不能走 chat/completions，聊天模型不能走 embeddings
+    HttpStatus status = HttpStatus.resolve(e.getStatusCode().value());
+    if (status == HttpStatus.BAD_REQUEST || status == HttpStatus.NOT_FOUND) {
+      String hint = embeddingPurpose
+          ? "请确认该模型是向量模型，且服务商在 Base URL 下提供 /embeddings 接口"
+          : "请确认模型 ID 正确且为聊天模型；若它是向量模型，请把用途改为「向量」后再测试";
+      return failure + "。" + hint;
+    }
+    return failure;
+  }
+
+  private ProviderTestResult evaluateEmbeddingTest(
+      String responseBody, ProviderRuntimeConfig config, String model) {
+    int actualDimensions = extractEmbeddingDimension(responseBody);
+    if (actualDimensions <= 0) {
+      return ProviderTestResult.builder()
+          .success(false)
+          .message("向量接口已响应，但响应中没有 data[0].embedding，无法确认向量能力")
+          .model(model)
+          .build();
+    }
+    int expectedDimensions = resolveEmbeddingDimensions(config.embeddingDimensions());
+    if (actualDimensions != expectedDimensions) {
+      return ProviderTestResult.builder()
+          .success(false)
+          .message(String.format(
+              "向量模型 %s 可访问，但实际返回 %d 维，与配置的 %d 维不一致，请把向量维度改为 %d",
+              model, actualDimensions, expectedDimensions, actualDimensions))
+          .model(model)
+          .dimensions(actualDimensions)
+          .build();
+    }
+    String message = String.format("连接成功，向量模型 %s 可用（%d 维）", model, actualDimensions);
+    if (actualDimensions != INDEX_EMBEDDING_DIMENSIONS) {
+      message += String.format("；注意：当前知识库索引要求 %d 维，该模型不能用于知识库向量化", INDEX_EMBEDDING_DIMENSIONS);
+    }
+    return ProviderTestResult.builder()
+        .success(true)
+        .message(message)
+        .model(model)
+        .dimensions(actualDimensions)
+        .build();
+  }
+
+  static int extractEmbeddingDimension(String responseBody) {
+    if (responseBody == null || responseBody.isBlank()) {
+      return 0;
+    }
+    try {
+      JsonNode embedding = JSON.readTree(responseBody).path("data").path(0).path("embedding");
+      return embedding.isArray() ? embedding.size() : 0;
+    } catch (JacksonException e) {
+      log.warn("Embedding test response is not valid JSON: {}", e.getMessage());
+      return 0;
     }
   }
 
@@ -936,12 +1118,18 @@ public class LlmProviderConfigService {
       LinkedHashMap<String, Object> values = new LinkedHashMap<>();
       values.put("base-url", config.getBaseUrl());
       values.put("api-key", "${" + envKey + "}");
-      values.put("model", config.getModel());
+      // 用途单选：聊天用途只有 model，向量用途只有 embedding-model
+      if (config.getModel() != null) {
+        values.put("model", config.getModel());
+      }
       if (config.getEmbeddingModel() != null) {
         values.put("embedding-model", config.getEmbeddingModel());
       }
       if (config.getEmbeddingDimensions() != null) {
         values.put("embedding-dimensions", config.getEmbeddingDimensions());
+      }
+      if (Boolean.TRUE.equals(config.getSupportsEmbedding())) {
+        values.put("supports-embedding", true);
       }
       if (config.getTemperature() != null) {
         values.put("temperature", config.getTemperature());

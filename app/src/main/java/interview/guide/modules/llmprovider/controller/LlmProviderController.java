@@ -1,6 +1,8 @@
 package interview.guide.modules.llmprovider.controller;
 
 import interview.guide.common.annotation.RateLimit;
+import interview.guide.common.exception.BusinessException;
+import interview.guide.common.exception.ErrorCode;
 import interview.guide.common.result.Result;
 import interview.guide.modules.llmprovider.dto.AsrConfigDTO;
 import interview.guide.modules.llmprovider.dto.AsrConfigRequest;
@@ -49,10 +51,14 @@ public class LlmProviderController {
     return Result.success(configService.listProviders());
   }
 
-  @GetMapping("/{id}")
+  // Provider ID 允许含斜杠（如 BAAI/bge-m3）。前端以 %2F 编码，Tomcat 与反向代理都会把它解码成真实斜杠，
+  // 路径因此变为多段，由 /{*id} 捕获剩余路径后还原出完整 ID。
+  // 注意 /{*id} 必须位于模式末尾，因此测试连接改为 /{*target} 并要求以 /test 结尾。
+
+  @GetMapping("/{*id}")
   @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 30)
   public Result<ProviderDTO> getProvider(@PathVariable String id) {
-    return Result.success(configService.getProvider(id));
+    return Result.success(configService.getProvider(pathId(id)));
   }
 
   @PostMapping
@@ -62,25 +68,29 @@ public class LlmProviderController {
     return Result.success();
   }
 
-  @PutMapping("/{id}")
+  @PutMapping("/{*id}")
   @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 5)
   public Result<Void> updateProvider(@PathVariable String id,
       @RequestBody UpdateProviderRequest request) {
-    configService.updateProvider(id, request);
+    configService.updateProvider(pathId(id), request);
     return Result.success();
   }
 
-  @DeleteMapping("/{id}")
+  @DeleteMapping("/{*id}")
   @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 5)
   public Result<Void> deleteProvider(@PathVariable String id) {
-    configService.deleteProvider(id);
+    configService.deleteProvider(pathId(id));
     return Result.success();
   }
 
-  @PostMapping("/{id}/test")
+  @PostMapping("/{*target}")
   @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 10)
-  public Result<ProviderTestResult> testProvider(@PathVariable String id) {
-    return Result.success(configService.testProvider(id));
+  public Result<ProviderTestResult> testProvider(@PathVariable String target) {
+    String captured = pathId(target);
+    if (!captured.endsWith("/test")) {
+      throw new BusinessException(ErrorCode.NOT_FOUND, "API 接口不存在");
+    }
+    return Result.success(configService.testProvider(captured.substring(0, captured.length() - "/test".length())));
   }
 
   @PostMapping("/reload")
@@ -142,5 +152,17 @@ public class LlmProviderController {
   @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 10)
   public Result<ProviderTestResult> testAsrConfig() {
     return Result.success(configService.testAsrConfig());
+  }
+
+  /** 多段捕获的变量可能带前导 /，仅去掉首尾分隔符，保留 ID 内部的斜杠。 */
+  private static String pathId(String captured) {
+    String id = captured == null ? "" : captured;
+    while (id.startsWith("/")) {
+      id = id.substring(1);
+    }
+    while (id.endsWith("/")) {
+      id = id.substring(0, id.length() - 1);
+    }
+    return id;
   }
 }
