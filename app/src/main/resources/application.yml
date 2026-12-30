@@ -86,6 +86,10 @@ spring:
   
   # Spring AI 配置（chat + embedding 统一由 app.ai.providers 驱动，不使用自动配置）
   ai:
+    # 关闭 decision model 自动配置：Spring AI 2.1 该开关默认启用且要求 credential，
+    # 未配置凭据会导致应用启动失败；本项目的模型统一由 app.ai.providers 管理。
+    model:
+      decision: ${SPRING_AI_MODEL_DECISION:none}
     # 禁用自动重试机制，让异常立即返回
     retry:
       max-attempts: 1  # 不重试，失败立即返回

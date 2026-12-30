@@ -12,6 +12,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import jakarta.annotation.PostConstruct;
@@ -60,6 +61,8 @@ public class RealtimeAsrService {
 
     private final OkHttpClient httpClient;
 
+    // 存在两个构造器（包私有版本供测试注入），必须显式标注 Spring 容器使用哪个
+    @Autowired
     public RealtimeAsrService(VoiceInterviewProperties voiceInterviewProperties) {
         this(voiceInterviewProperties, defaultHttpClient(voiceInterviewProperties));
     }
