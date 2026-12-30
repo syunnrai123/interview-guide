@@ -36,17 +36,17 @@ InterviewGuide 是一个集成了简历分析、模拟面试（文字 + 语音�
 
 | 技术                  | 版本  | 说明                          |
 | --------------------- | ----- | ----------------------------- |
-| Spring Boot           | 4.1.0 | 应用框架                      |
+| Spring Boot           | 4.2.1 | 应用框架                      |
 | Java                  | 25    | 开发语言（虚拟线程）          |
-| Spring AI             | 2.0.0 | AI 集成框架、OpenAI 兼容模型接入 |
-| Spring AI Agent Utils | 0.10.0 | Skill 资源加载、Advisor 能力扩展 |
+| Spring AI             | 2.1.0 | AI 集成框架、OpenAI 兼容模型接入 |
+| Spring AI Agent Utils | 0.14.0 | Skill 资源加载、Advisor 能力扩展 |
 | PostgreSQL + pgvector | 14+   | 关系数据库 + 向量存储（Compose 默认 PG16） |
 | Redis + Redisson      | 6+ / 4.0.0 | 缓存 + 消息队列（Stream） |
 | Apache Tika           | 2.9.2 | 文档解析                      |
 | iText 8               | 8.0.5 | PDF 导出                      |
 | MapStruct             | 1.6.3 | 对象映射                      |
 | SpringDoc OpenAPI     | 3.0.2 | API 接口文档                  |
-| DashScope SDK         | 2.22.7 | 语音识别/合成（Qwen3 ASR/TTS）|
+| OkHttp                | 4.12.0 | Realtime ASR WebSocket 客户端 |
 | AWS S3 SDK            | 2.29.51 | RustFS / S3 兼容对象存储 |
 | WebSocket             | -     | 语音面试实时双向通信          |
 | Gradle                | 9.6.1 | 构建工具                      |
@@ -134,7 +134,7 @@ InterviewGuide 是一个集成了简历分析、模拟面试（文字 + 语音�
 
 - **多 Provider 管理**：内置 DashScope、LM Studio、Kimi、DeepSeek、GLM 等 OpenAI 兼容 Provider 配置。
 - **默认模型切换**：支持在设置页切换默认聊天模型和默认向量模型，不需要频繁修改源码配置。
-- **语音服务配置**：实时识别使用百炼，可选百炼或 DeepSeek 合成面试官语音。设置页展示实际合成服务、音色和采样率。
+- **语音服务配置**：实时识别走 OpenAI Realtime 兼容协议（服务端 VAD 断句 + 实时字幕），语音合成走 OpenAI `/v1/audio/speech` 兼容端点（PCM 24 kHz）。设置页展示实际合成模型、音色、语速和采样率。
 - **配置存储**：聊天与向量 Provider 使用 PostgreSQL 持久化，API Key 加密存储。
 
 内置聊天预设与设置页共用 `application.yml` 中的模型目录，可手动输入自定义部署的模型 ID。百炼默认使用 Flash 档，也可选 Qwen4-Max。新部署可用 `AI_BAILIAN_BASE_URL` 指定百炼工作空间专属的 OpenAI 兼容地址。新部署的 GLM 使用标准 API。升级会保留已有 Coding Plan 的端点和模型。如需切换，可在设置页配置标准 API 地址、模型和相应密钥。LM Studio 的模型 ID 须与本机已加载的模型一致。
@@ -145,7 +145,7 @@ InterviewGuide 是一个集成了简历分析、模拟面试（文字 + 语音�
 
 存量向量按升级时配置的默认向量服务登记来源。滚动部署时，旧实例写入的分块缺少模型标识，会被新版数据库拒绝。请把向量写入任务交给新版实例，并在所有查询实例升级后再发起首次模型切换。若以前手动混用过模型，请先用确定的模型重新向量化受影响的知识库。设置页切换向量服务时会在后台按分块重建，查询继续使用当前索引，全部就绪后原子切换。失败可在设置页重试。再次选择原 Provider 可复用上一版向量，仅补算新增或变更的分块。要更换正在使用的模型或端点，请先用新的 Provider ID 添加目标配置。
 
-要用 DeepSeek 朗读面试问题，在部署环境设置 `APP_VOICE_TTS_PROVIDER=deepseek` 和 `PROVIDER_DEEPSEEK_API_KEY` 后重启后端。可用音色为 `stella` 和 `tide`，由 `APP_VOICE_DEEPSEEK_VOICE` 选择。聊天模型可独立选择。实时字幕仍需要百炼 ASR。本项目已接入 DeepSeek 聊天与 TTS。官方另外提供文件转写、OCR、文件解析、联网搜索、URL 读取与内容审核。[DeepSeek 应用 API](https://api-docs.deepseek.com/guides/build_a_chatbot/) · [语音合成](https://api-docs.deepseek.com/guides/tts/)
+语音识别与语音合成统一走 OpenAI 兼容 audio 端点：ASR 使用 OpenAI Realtime 兼容协议的 WebSocket 服务，TTS 使用 `/v1/audio/speech` 兼容端点。通过 `PROVIDER_OPENAI_AUDIO_API_KEY` 配置密钥，端点与模型可在 `app.voice-interview.asr/tts` 配置或设置页调整，任何实现相应 OpenAI 协议的服务均可接入。聊天模型可独立选择。本项目已接入 DeepSeek 聊天。官方另外提供文件转写、OCR、文件解析、联网搜索、URL 读取与内容审核。[DeepSeek 应用 API](https://api-docs.deepseek.com/guides/build_a_chatbot/)
 
 ### TODO
 
@@ -598,11 +598,11 @@ docker compose -f docker-compose.dev.yml up -d --force-recreate postgres redis
 - 本地开发：Vite 已配置 `/ws` 代理，与 `/api` 共用 `VITE_API_PROXY_TARGET`，默认后端为 `http://localhost:8080`。修改代理配置后重启前端。
 - Docker / Nginx：使用更新后的 `frontend/nginx.conf`，重新构建前端镜像。自行配置反向代理时，需要转发 `/ws/`，并保留 `Upgrade`、`Connection` 和包含外部端口的 `Host` 请求头；长连接需配置足够的读取超时。
 - 握手返回 `403`：检查 `CORS_ALLOWED_ORIGINS` 是否包含实际前端来源（协议、域名、端口均须匹配），尤其是 HTTPS 反向代理或显式配置 `VITE_API_BASE_URL` 的跨域部署。不要通过允许所有来源来绕过检查。
-- 握手成功但语音识别未就绪：检查后端与 DashScope 的握手、API Key 和模型配置。当前设置页的 ASR 连接测试仅检查 TCP 端口连通性，通过不代表语音鉴权和识别已成功。
+- 握手成功但语音识别未就绪：检查后端与 OpenAI Realtime 兼容服务的握手、API Key 和模型配置。当前设置页的 ASR 连接测试仅检查 TCP 端口连通性，通过不代表语音鉴权和识别已成功。
 
 ### Q: 语音面试无法识别或没有声音？
 
-语音面试的 ASR/TTS 默认也使用 `AI_BAILIAN_API_KEY`。请检查浏览器麦克风权限、后端日志中的 DashScope WebSocket 连接状态，以及设置页里的 ASR/TTS 测试结果。无耳机时可能触发回声录入，建议先使用手动提交模式或佩戴耳机测试。
+语音面试的 ASR/TTS 使用 `PROVIDER_OPENAI_AUDIO_API_KEY`。请检查浏览器麦克风权限、后端日志中的 Realtime ASR WebSocket 连接状态，以及设置页里的 ASR/TTS 测试结果。无耳机时可能触发回声录入，建议先使用手动提交模式或佩戴耳机测试。
 
 ### Q: 简历分析一直显示"分析中"？
 

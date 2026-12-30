@@ -451,12 +451,7 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
     setTtsForm({
       model: ttsConfig.model,
       voice: ttsConfig.voice,
-      format: ttsConfig.format,
-      sampleRate: ttsConfig.sampleRate,
-      mode: ttsConfig.mode,
-      languageType: ttsConfig.languageType,
-      speechRate: ttsConfig.speechRate,
-      volume: ttsConfig.volume,
+      speed: ttsConfig.speed,
     });
     setShowVoiceModal('tts');
   };
@@ -862,8 +857,8 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                       <dl className={DETAILS_CLASS}>
                         <ConfigRow label="合成模型" value={ttsConfig.model} title={ttsConfig.model} emphasis />
                         <ConfigRow label="音色" value={ttsConfig.voice} title={ttsConfig.voice} emphasis />
+                        <ConfigRow label="语速" value={ttsConfig.speed} />
                         <ConfigRow label="采样率" value={`${ttsConfig.sampleRate}Hz`} />
-                        {ttsConfig.provider !== 'deepseek' && <ConfigRow label="音量" value={ttsConfig.volume} />}
                         <ConfigRow
                           label="API Key"
                           value={ttsConfig.maskedApiKey}
@@ -874,17 +869,13 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                       </dl>
 
                       <div className={ACTION_BAR_CLASS}>
-                        {ttsConfig.provider === 'deepseek' ? (
-                          <span className="text-xs text-slate-500">音色由部署变量 APP_VOICE_DEEPSEEK_VOICE 设置</span>
-                        ) : (
-                          <button
-                            onClick={openTtsModal}
-                            className={`${ACTION_BUTTON_CLASS} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700`}
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                            编辑
-                          </button>
-                        )}
+                        <button
+                          onClick={openTtsModal}
+                          className={`${ACTION_BUTTON_CLASS} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700`}
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                          编辑
+                        </button>
                       </div>
                     </motion.div>
                   )}
@@ -1324,42 +1315,12 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                           className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
                       </div>
                       <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Format</label>
-                        <input type="text" value={ttsForm.format || ''} onChange={(e) => setTtsForm(f => ({ ...f, format: e.target.value }))}
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Speed</label>
+                        <input type="number" step="0.1" value={ttsForm.speed || 0} onChange={(e) => setTtsForm(f => ({ ...f, speed: Number(e.target.value) }))}
                           className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
                       </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Sample Rate</label>
-                        <input type="number" value={ttsForm.sampleRate || 0} onChange={(e) => setTtsForm(f => ({ ...f, sampleRate: Number(e.target.value) }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Mode</label>
-                        <input type="text" value={ttsForm.mode || ''} onChange={(e) => setTtsForm(f => ({ ...f, mode: e.target.value }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Language</label>
-                        <input type="text" value={ttsForm.languageType || ''} onChange={(e) => setTtsForm(f => ({ ...f, languageType: e.target.value }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
-                      </div>
-                    </div>
-
-                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider pt-2">输出控制</p>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Speech Rate</label>
-                        <input type="number" step="0.1" value={ttsForm.speechRate || 0} onChange={(e) => setTtsForm(f => ({ ...f, speechRate: Number(e.target.value) }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Volume</label>
-                        <input type="number" value={ttsForm.volume || 0} onChange={(e) => setTtsForm(f => ({ ...f, volume: Number(e.target.value) }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
-                      </div>
-                    </div>
+                    <p className="text-xs text-slate-400 dark:text-slate-500">输出为 PCM 24 kHz 16 位单声道</p>
                   </div>
                 )}
 

@@ -12,8 +12,5 @@ public class TtsConfigDTO {
   private String voice;
   private String format;
   private int sampleRate;
-  private String mode;
-  private String languageType;
-  private float speechRate;
-  private int volume;
+  private float speed;
 }

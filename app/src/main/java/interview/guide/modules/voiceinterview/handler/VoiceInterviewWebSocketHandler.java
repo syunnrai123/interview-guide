@@ -9,7 +9,7 @@ import interview.guide.modules.voiceinterview.model.VoiceInterviewMessageEntity;
 import interview.guide.modules.voiceinterview.model.VoiceInterviewSessionEntity;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
 import interview.guide.modules.voiceinterview.context.VoiceContextCompressor;
-import interview.guide.modules.voiceinterview.service.QwenAsrService;
+import interview.guide.modules.voiceinterview.service.RealtimeAsrService;
 import interview.guide.modules.voiceinterview.service.InterviewSpeechSynthesizer;
 import interview.guide.modules.voiceinterview.service.DashscopeLlmService;
 import interview.guide.modules.voiceinterview.service.VoiceInterviewService;
@@ -58,7 +58,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler implements DisposableBean {
 
     private final ObjectMapper objectMapper;
-    private final QwenAsrService sttService;
+    private final RealtimeAsrService sttService;
     private final InterviewSpeechSynthesizer ttsService;
     private final DashscopeLlmService llmService;
     private final VoiceInterviewService interviewService;
@@ -166,7 +166,7 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
         log.info("WebSocket connection established for session: {}", sessionId);
 
         try {
-            startDashScopeStt(sessionId, safeSession);
+            startRealtimeStt(sessionId, safeSession);
 
             // 发送欢迎消息
             sendMessage(safeSession, createWelcomeMessage());
@@ -418,7 +418,7 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
         return m != null && m.contains("ASR session not ready");
     }
 
-    private void startDashScopeStt(String sessionId, WebSocketSession session) {
+    private void startRealtimeStt(String sessionId, WebSocketSession session) {
         sttService.startTranscription(
                 sessionId,
                 text -> handleSttResult(sessionId, text, true),
@@ -434,7 +434,7 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
         if (sessions.get(sessionId) != session) return;
         SessionState state = sessionStates.get(sessionId);
         if (state == null) return;
-        if (error instanceof QwenAsrService.MissingApiKeyException) {
+        if (error instanceof RealtimeAsrService.MissingApiKeyException) {
             if (state.asrConfigurationFailed.compareAndSet(false, true)) {
                 sendError(session, error.getMessage());
             }
@@ -468,19 +468,20 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
             log.warn("[Session: {}] ASR not ready after {}s, retrying ({}/{})",
                 sessionId, ASR_READY_CHECK_DELAY_SECONDS, nextRetry, MAX_ASR_READY_RETRY);
             sendAsrStatus(session, "asr_reconnecting", "语音识别连接较慢，正在自动重连");
-            restartDashScopeStt(sessionId);
+            restartRealtimeStt(sessionId);
             scheduleAsrReadyCheck(sessionId, session, nextRetry);
             return;
         }
+
 
         log.warn("[Session: {}] ASR still not ready after {} retries", sessionId, retryCount);
         sendError(session, "语音识别连接准备超时，请检查语音服务配置或稍后重试");
     }
 
     /**
-     * DashScope ASR 断线后重连（回调与首次 start 一致）
+     * Realtime ASR 断线后重连（回调与首次 start 一致）
      */
-    private void restartDashScopeStt(String sessionId) {
+    private void restartRealtimeStt(String sessionId) {
         WebSocketSession session = sessions.get(sessionId);
         if (session == null || !session.isOpen()) {
             return;
@@ -522,9 +523,9 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
                     log.debug("[Session: {}] Dropping audio chunk before ASR ready", sessionId);
                     return;
                 } else if (shouldRecoverAsrConnection(ex)) {
-                    log.warn("[Session: {}] ASR send failed ({}), restarting DashScope and retrying chunk",
+                    log.warn("[Session: {}] ASR send failed ({}), restarting realtime ASR and retrying chunk",
                             sessionId, ex.getMessage() != null ? ex.getMessage() : "unknown");
-                    restartDashScopeStt(sessionId);
+                    restartRealtimeStt(sessionId);
                     if (!acceptsAsr(sessionId, session)) return;
                     boolean sent = false;
                     for (int i = 0; i < 15; i++) {

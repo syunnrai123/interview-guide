@@ -73,10 +73,7 @@ export interface TtsConfig {
   voice: string;
   format: string;
   sampleRate: number;
-  mode: string;
-  languageType: string;
-  speechRate: number;
-  volume: number;
+  speed: number;
 }
 
 export interface AsrConfigRequest {
@@ -96,10 +93,5 @@ export interface TtsConfigRequest {
   model?: string;
   apiKey?: string;
   voice?: string;
-  format?: string;
-  sampleRate?: number;
-  mode?: string;
-  languageType?: string;
-  speechRate?: number;
-  volume?: number;
+  speed?: number;
 }

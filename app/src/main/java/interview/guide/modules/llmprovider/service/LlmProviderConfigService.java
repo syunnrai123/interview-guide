@@ -22,8 +22,8 @@ import interview.guide.modules.llmprovider.model.LlmProviderEntity;
 import interview.guide.modules.llmprovider.repository.LlmGlobalSettingRepository;
 import interview.guide.modules.llmprovider.repository.LlmProviderRepository;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
-import interview.guide.modules.voiceinterview.service.QwenAsrService;
-import interview.guide.modules.voiceinterview.service.QwenTtsService;
+import interview.guide.modules.voiceinterview.service.RealtimeAsrService;
+import interview.guide.modules.voiceinterview.service.OpenAiTtsService;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
@@ -72,8 +72,8 @@ public class LlmProviderConfigService {
   private final String envPath;
   private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
   private final VoiceInterviewProperties voiceProperties;
-  private final QwenAsrService asrService;
-  private final QwenTtsService ttsService;
+  private final RealtimeAsrService asrService;
+  private final OpenAiTtsService ttsService;
 
   @Autowired
   public LlmProviderConfigService(
@@ -83,8 +83,8 @@ public class LlmProviderConfigService {
       LlmGlobalSettingRepository globalSettingRepository,
       ApiKeyEncryptionService encryptionService,
       VoiceInterviewProperties voiceProperties,
-      QwenAsrService asrService,
-      QwenTtsService ttsService) {
+      RealtimeAsrService asrService,
+      OpenAiTtsService ttsService) {
     this.properties = properties;
     this.registry = registry;
     this.providerRepository = providerRepository;
@@ -101,8 +101,8 @@ public class LlmProviderConfigService {
       LlmProviderProperties properties,
       LlmProviderRegistry registry,
       VoiceInterviewProperties voiceProperties,
-      QwenAsrService asrService,
-      QwenTtsService ttsService) {
+      RealtimeAsrService asrService,
+      OpenAiTtsService ttsService) {
     this(properties, registry, null, null, null, voiceProperties, asrService, ttsService);
   }
 
@@ -249,7 +249,7 @@ public class LlmProviderConfigService {
   public AsrConfigDTO getAsrConfig() {
     rwLock.readLock().lock();
     try {
-      VoiceInterviewProperties.AsrConfig asr = voiceProperties.getQwen().getAsr();
+      VoiceInterviewProperties.AsrConfig asr = voiceProperties.getAsr();
       return AsrConfigDTO.builder()
           .url(asr.getUrl())
           .model(asr.getModel())
@@ -270,28 +270,15 @@ public class LlmProviderConfigService {
   public TtsConfigDTO getTtsConfig() {
     rwLock.readLock().lock();
     try {
-      if (voiceProperties.getTtsProvider() == VoiceInterviewProperties.TtsProvider.DEEPSEEK) {
-        return TtsConfigDTO.builder()
-            .provider("deepseek")
-            .model("DeepSeek TTS")
-            .maskedApiKey(maskApiKey(voiceProperties.getDeepseekApiKey()))
-            .voice(voiceProperties.getDeepseekVoice().name().toLowerCase(Locale.ROOT))
-            .format("pcm")
-            .sampleRate(24000)
-            .build();
-      }
-      VoiceInterviewProperties.QwenTtsConfig tts = voiceProperties.getQwen().getTts();
+      VoiceInterviewProperties.OpenAiTtsConfig tts = voiceProperties.getTts();
       return TtsConfigDTO.builder()
-          .provider("dashscope")
+          .provider("openai")
           .model(tts.getModel())
           .maskedApiKey(maskApiKey(tts.getApiKey()))
           .voice(tts.getVoice())
-          .format(tts.getFormat())
-          .sampleRate(tts.getSampleRate())
-          .mode(tts.getMode())
-          .languageType(tts.getLanguageType())
-          .speechRate(tts.getSpeechRate())
-          .volume(tts.getVolume())
+          .format("pcm")
+          .sampleRate(24000)
+          .speed(tts.getSpeed())
           .build();
     } finally {
       rwLock.readLock().unlock();
@@ -313,7 +300,7 @@ public class LlmProviderConfigService {
   public ProviderTestResult testAsrConfig() {
     rwLock.readLock().lock();
     try {
-      VoiceInterviewProperties.AsrConfig asr = voiceProperties.getQwen().getAsr();
+      VoiceInterviewProperties.AsrConfig asr = voiceProperties.getAsr();
       try {
         java.net.URI wsUri = java.net.URI.create(asr.getUrl());
         String host = wsUri.getHost();
@@ -551,8 +538,8 @@ public class LlmProviderConfigService {
   public void updateAsrConfig(AsrConfigRequest request) {
     rwLock.writeLock().lock();
     try {
-      VoiceInterviewProperties.AsrConfig asr = voiceProperties.getQwen().getAsr();
-      VoiceInterviewProperties.QwenTtsConfig tts = voiceProperties.getQwen().getTts();
+      VoiceInterviewProperties.AsrConfig asr = voiceProperties.getAsr();
+      VoiceInterviewProperties.OpenAiTtsConfig tts = voiceProperties.getTts();
       if (request.url() != null) asr.setUrl(request.url());
       if (request.model() != null) asr.setModel(request.model());
       if (request.language() != null) asr.setLanguage(request.language());
@@ -565,7 +552,7 @@ public class LlmProviderConfigService {
       if (request.apiKey() != null) {
         asr.setApiKey(request.apiKey());
         tts.setApiKey(request.apiKey());
-        updateEnvValue("AI_BAILIAN_API_KEY", request.apiKey());
+        updateEnvValue("PROVIDER_OPENAI_AUDIO_API_KEY", request.apiKey());
       }
 
       writeAsrConfigToYaml(asr);
@@ -580,25 +567,17 @@ public class LlmProviderConfigService {
   }
 
   public void updateTtsConfig(TtsConfigRequest request) {
-    if (voiceProperties.getTtsProvider() == VoiceInterviewProperties.TtsProvider.DEEPSEEK) {
-      throw new BusinessException(ErrorCode.BAD_REQUEST, "DeepSeek TTS 音色由部署配置管理");
-    }
     rwLock.writeLock().lock();
     try {
-      VoiceInterviewProperties.AsrConfig asr = voiceProperties.getQwen().getAsr();
-      VoiceInterviewProperties.QwenTtsConfig tts = voiceProperties.getQwen().getTts();
+      VoiceInterviewProperties.AsrConfig asr = voiceProperties.getAsr();
+      VoiceInterviewProperties.OpenAiTtsConfig tts = voiceProperties.getTts();
       if (request.model() != null) tts.setModel(request.model());
       if (request.voice() != null) tts.setVoice(request.voice());
-      if (request.format() != null) tts.setFormat(request.format());
-      if (request.sampleRate() != null) tts.setSampleRate(request.sampleRate());
-      if (request.mode() != null) tts.setMode(request.mode());
-      if (request.languageType() != null) tts.setLanguageType(request.languageType());
-      if (request.speechRate() != null) tts.setSpeechRate(request.speechRate());
-      if (request.volume() != null) tts.setVolume(request.volume());
+      if (request.speed() != null) tts.setSpeed(request.speed());
       if (request.apiKey() != null) {
         tts.setApiKey(request.apiKey());
         asr.setApiKey(request.apiKey());
-        updateEnvValue("AI_BAILIAN_API_KEY", request.apiKey());
+        updateEnvValue("PROVIDER_OPENAI_AUDIO_API_KEY", request.apiKey());
       }
 
       writeTtsConfigToYaml(tts);
@@ -989,7 +968,7 @@ public class LlmProviderConfigService {
       LinkedHashMap<String, Object> values = new LinkedHashMap<>();
       values.put("url", asr.getUrl());
       values.put("model", asr.getModel());
-      values.put("api-key", "${AI_BAILIAN_API_KEY}");
+      values.put("api-key", "${PROVIDER_OPENAI_AUDIO_API_KEY}");
       values.put("language", asr.getLanguage());
       values.put("format", asr.getFormat());
       values.put("sample-rate", asr.getSampleRate());
@@ -997,23 +976,19 @@ public class LlmProviderConfigService {
       values.put("turn-detection-type", asr.getTurnDetectionType());
       values.put("turn-detection-threshold", asr.getTurnDetectionThreshold());
       values.put("turn-detection-silence-duration-ms", asr.getTurnDetectionSilenceDurationMs());
-      editor.setBlock(new String[]{"app", "voice-interview", "qwen"}, "asr", values);
+      editor.setBlock(new String[]{"app", "voice-interview"}, "asr", values);
     });
   }
 
-  private void writeTtsConfigToYaml(VoiceInterviewProperties.QwenTtsConfig tts) {
+  private void writeTtsConfigToYaml(VoiceInterviewProperties.OpenAiTtsConfig tts) {
     mutateYamlText(ErrorCode.VOICE_CONFIG_WRITE_FAILED, "写入 TTS 配置失败", editor -> {
       LinkedHashMap<String, Object> values = new LinkedHashMap<>();
+      values.put("base-url", tts.getBaseUrl());
       values.put("model", tts.getModel());
-      values.put("api-key", "${AI_BAILIAN_API_KEY}");
+      values.put("api-key", "${PROVIDER_OPENAI_AUDIO_API_KEY}");
       values.put("voice", tts.getVoice());
-      values.put("format", tts.getFormat());
-      values.put("sample-rate", tts.getSampleRate());
-      values.put("mode", tts.getMode());
-      values.put("language-type", tts.getLanguageType());
-      values.put("speech-rate", tts.getSpeechRate());
-      values.put("volume", tts.getVolume());
-      editor.setBlock(new String[]{"app", "voice-interview", "qwen"}, "tts", values);
+      values.put("speed", tts.getSpeed());
+      editor.setBlock(new String[]{"app", "voice-interview"}, "tts", values);
     });
   }
 

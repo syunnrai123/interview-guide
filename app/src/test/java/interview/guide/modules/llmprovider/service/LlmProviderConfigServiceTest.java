@@ -8,8 +8,8 @@ import interview.guide.modules.llmprovider.dto.CreateProviderRequest;
 import interview.guide.modules.llmprovider.dto.DefaultProviderDTO;
 import interview.guide.modules.llmprovider.dto.UpdateProviderRequest;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
-import interview.guide.modules.voiceinterview.service.QwenAsrService;
-import interview.guide.modules.voiceinterview.service.QwenTtsService;
+import interview.guide.modules.voiceinterview.service.RealtimeAsrService;
+import interview.guide.modules.voiceinterview.service.OpenAiTtsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -47,8 +47,8 @@ class LlmProviderConfigServiceTest {
     @Mock private LlmProviderProperties properties;
     @Mock private LlmProviderRegistry registry;
     @Mock private VoiceInterviewProperties voiceProperties;
-    @Mock private QwenAsrService asrService;
-    @Mock private QwenTtsService ttsService;
+    @Mock private RealtimeAsrService asrService;
+    @Mock private OpenAiTtsService ttsService;
 
     private LlmProviderConfigService service;
 

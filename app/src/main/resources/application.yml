@@ -178,7 +178,7 @@ app:
     structured-error-message-max-length: ${APP_AI_STRUCTURED_ERROR_MESSAGE_MAX_LENGTH:200}
     # 是否开启结构化输出调用指标（invocations/attempts/latency）
     structured-metrics-enabled: ${APP_AI_STRUCTURED_METRICS_ENABLED:true}
-    # 是否启用 Spring AI 2.0 entity schema validation retry（失败时仍受 structured-max-attempts 外层控制）
+    # 是否启用 Spring AI entity schema validation retry（失败时仍受 structured-max-attempts 外层控制）
     structured-schema-validation-enabled: ${APP_AI_STRUCTURED_SCHEMA_VALIDATION_ENABLED:true}
     rag:
       # RAG 业务指标（app.rag.*）开关
@@ -194,7 +194,7 @@ app:
         topk-long: ${APP_AI_RAG_TOPK_LONG:8}
         min-score-short: ${APP_AI_RAG_MIN_SCORE_SHORT:0.18}
         min-score-default: ${APP_AI_RAG_MIN_SCORE_DEFAULT:0.28}
-      # 向量化 Chunk 策略（仅 Spring AI 2.0 原生参数，无 overlap；调整后需重新向量化）
+      # 向量化 Chunk 策略（仅 Spring AI 原生参数，未启用 overlap；调整后需重新向量化）
       vectorization:
         splitter: ${APP_AI_RAG_VECTORIZATION_SPLITTER:token}
         chunk-size: ${APP_AI_RAG_VECTORIZATION_CHUNK_SIZE:800}
@@ -268,9 +268,6 @@ app:
 
   # Voice interview configuration
   voice-interview:
-    tts-provider: ${APP_VOICE_TTS_PROVIDER:dashscope}
-    deepseek-voice: ${APP_VOICE_DEEPSEEK_VOICE:stella}
-    deepseek-api-key: ${PROVIDER_DEEPSEEK_API_KEY:}
     # 上下文压缩：enabled=false 是唯一关闭方式（仅本地排查用）；
     # enabled=true 时无论何种模式都执行字符硬预算（摘要 + 近期历史 <= max-history-chars）
     context-compression:
@@ -308,37 +305,29 @@ app:
         min-questions: ${APP_VOICE_INTERVIEW_PHASE_HR_MIN_QUESTIONS:2}
         max-questions: ${APP_VOICE_INTERVIEW_PHASE_HR_MAX_QUESTIONS:5}
 
-    # TTS configuration
+    # OpenAI Realtime 兼容协议 ASR（WebSocket，服务端 VAD 断句 + 实时字幕）
+    # 任何实现 OpenAI Realtime 事件协议的服务均可接入
+    asr:
+      url: wss://api.openai.com/v1/realtime
+      model: gpt-4o-transcribe
+      api-key: ${PROVIDER_OPENAI_AUDIO_API_KEY:}
+      language: zh
+      # OpenAI 官方为 pcm16；其他兼容服务按其要求配置（如 pcm）
+      format: pcm16
+      sample-rate: 16000
+      enable-turn-detection: true
+      turn-detection-type: server_vad
+      turn-detection-threshold: 0.5
+      # 静音多久判为一句结束；中文面试思考停顿常见 2-3s，设 2000 避免句中切段
+      turn-detection-silence-duration-ms: ${APP_VOICE_ASR_SILENCE_MS:2000}
+
+    # OpenAI /v1/audio/speech 兼容端点 TTS（PCM 输出固定 24 kHz 16 位小端单声道）
     tts:
-      default-voice: ${APP_VOICE_INTERVIEW_TTS_DEFAULT_VOICE:siyue}  # 思悦 - 温柔自然的女声
-
-    # Qwen3 Realtime ASR Configuration
-    qwen:
-      asr:
-        url: wss://dashscope.aliyuncs.com/api-ws/v1/realtime
-        model: qwen3-asr-flash-realtime
-        api-key: ${AI_BAILIAN_API_KEY:}
-        language: zh
-        format: pcm
-        sample-rate: 16000
-        enable-turn-detection: true
-        turn-detection-type: server_vad
-        turn-detection-threshold: 0.0
-        # 静音多久判为一句结束；中文面试思考停顿常见 2-3s，设 2000 避免句中切段
-        turn-detection-silence-duration-ms: ${APP_VOICE_ASR_SILENCE_MS:2000}
-
-      # Qwen TTS Realtime Configuration (WebSocket-based)
-      # 音色列表文档：https://help.aliyun.com/zh/model-studio/qwen-tts-realtime
-      tts:
-        model: qwen3-tts-flash-realtime
-        api-key: ${AI_BAILIAN_API_KEY:}
-        voice: Cherry
-        format: pcm
-        sample-rate: 24000
-        mode: commit
-        language-type: Chinese
-        speech-rate: 1.0
-        volume: 60
+      base-url: ${PROVIDER_OPENAI_AUDIO_BASE_URL:https://api.openai.com}
+      model: gpt-4o-mini-tts
+      api-key: ${PROVIDER_OPENAI_AUDIO_API_KEY:}
+      voice: alloy
+      speed: 1.0
 
     # 用户说完一小段 STT 定稿后，再等多久（毫秒）才触发面试官回复；需大于 VAD 静音阈值以确保用户继续说话时 partials 能取消
     user-utterance-debounce-ms: ${APP_VOICE_USER_UTTERANCE_DEBOUNCE_MS:2500}

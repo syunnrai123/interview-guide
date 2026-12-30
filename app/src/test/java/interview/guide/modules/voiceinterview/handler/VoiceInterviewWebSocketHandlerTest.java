@@ -5,8 +5,8 @@ import io.micrometer.core.instrument.MeterRegistry;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
 import interview.guide.modules.voiceinterview.context.VoiceContextCompressor;
 import interview.guide.modules.voiceinterview.service.DashscopeLlmService;
-import interview.guide.modules.voiceinterview.service.QwenAsrService;
-import interview.guide.modules.voiceinterview.service.QwenTtsService;
+import interview.guide.modules.voiceinterview.service.InterviewSpeechSynthesizer;
+import interview.guide.modules.voiceinterview.service.RealtimeAsrService;
 import interview.guide.modules.voiceinterview.service.VoiceInterviewService;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -53,9 +53,9 @@ class VoiceInterviewWebSocketHandlerTest {
   @Mock
   private ObjectMapper objectMapper;
   @Mock
-  private QwenAsrService sttService;
+  private RealtimeAsrService sttService;
   @Mock
-  private QwenTtsService ttsService;
+  private InterviewSpeechSynthesizer ttsService;
   @Mock
   private DashscopeLlmService llmService;
   @Mock
@@ -144,7 +144,7 @@ class VoiceInterviewWebSocketHandlerTest {
   }
 
   @Test
-  @DisplayName("缺少百炼密钥时只提示一次，定时检查和音频帧均不触发重连")
+  @DisplayName("缺少 ASR 密钥时只提示一次，定时检查和音频帧均不触发重连")
   void missingKeyStopsRetries() throws Exception {
     var session = mock(WebSocketSession.class);
     when(session.isOpen()).thenReturn(true);
@@ -152,11 +152,11 @@ class VoiceInterviewWebSocketHandlerTest {
     prepareSttState("49", session, false);
     doAnswer(call -> {
       Consumer<Throwable> error = call.getArgument(4);
-      error.accept(new QwenAsrService.MissingApiKeyException());
+      error.accept(new RealtimeAsrService.MissingApiKeyException());
       return null;
     }).when(sttService).startTranscription(anyString(), any(), any(), any(), any());
 
-    ReflectionTestUtils.invokeMethod(handler, "startDashScopeStt", "49", session);
+    ReflectionTestUtils.invokeMethod(handler, "startRealtimeStt", "49", session);
     var scheduler = (ScheduledThreadPoolExecutor) ReflectionTestUtils.getField(handler, "utteranceMergeScheduler");
     assertThat(scheduler.getQueue()).isEmpty();
     ReflectionTestUtils.invokeMethod(handler, "checkAsrReadyOrRetry", "49", session, 0);
@@ -164,7 +164,7 @@ class VoiceInterviewWebSocketHandlerTest {
 
     var messages = ArgumentCaptor.forClass(TextMessage.class);
     verify(session).sendMessage(messages.capture());
-    assertThat(messages.getValue().getPayload()).contains("请先配置百炼 ASR API Key");
+    assertThat(messages.getValue().getPayload()).contains("请先配置 ASR API Key");
     verify(sttService, never()).restartTranscription(anyString(), any(), any(), any(), any());
     verify(sttService, never()).sendAudio(anyString(), any());
   }

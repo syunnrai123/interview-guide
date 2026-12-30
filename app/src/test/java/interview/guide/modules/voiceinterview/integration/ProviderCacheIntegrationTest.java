@@ -8,8 +8,8 @@ import interview.guide.modules.llmprovider.repository.LlmGlobalSettingRepository
 import interview.guide.modules.llmprovider.repository.LlmProviderRepository;
 import interview.guide.modules.llmprovider.service.ApiKeyEncryptionService;
 import interview.guide.modules.llmprovider.service.LlmProviderConfigService;
-import interview.guide.modules.voiceinterview.service.QwenAsrService;
-import interview.guide.modules.voiceinterview.service.QwenTtsService;
+import interview.guide.modules.voiceinterview.service.RealtimeAsrService;
+import interview.guide.modules.voiceinterview.service.OpenAiTtsService;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -36,8 +36,8 @@ class ProviderCacheIntegrationTest {
   @Autowired private LlmGlobalSettingRepository settings;
   @Autowired private ApiKeyEncryptionService encryption;
   @Autowired private PlatformTransactionManager manager;
-  @MockitoBean private QwenTtsService tts;
-  @MockitoBean private QwenAsrService asr;
+  @MockitoBean private OpenAiTtsService tts;
+  @MockitoBean private RealtimeAsrService asr;
 
   @Test
   @DisplayName("两个实例仅在密钥轮换提交后替换客户端，回滚不会传播")

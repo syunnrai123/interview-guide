@@ -22,19 +22,11 @@ import java.util.Map;
 @ConfigurationProperties(prefix = "app.voice-interview")
 public class VoiceInterviewProperties {
 
-    public enum TtsProvider { DASHSCOPE, DEEPSEEK }
-    public enum DeepSeekVoice { STELLA, TIDE }
-
-    private TtsProvider ttsProvider = TtsProvider.DASHSCOPE;
-    private DeepSeekVoice deepseekVoice = DeepSeekVoice.STELLA;
-    @ToString.Exclude
-    private String deepseekApiKey;
-
     private PhaseConfig phase = new PhaseConfig();
-    private AliyunConfig aliyun = new AliyunConfig();
     private RateLimitConfig rateLimit = new RateLimitConfig();
     private AudioConfig audio = new AudioConfig();
-    private QwenConfig qwen = new QwenConfig();
+    private AsrConfig asr = new AsrConfig();
+    private OpenAiTtsConfig tts = new OpenAiTtsConfig();
     private OpeningConfig opening = new OpeningConfig();
     @Valid
     private ContextCompressionConfig contextCompression = new ContextCompressionConfig();
@@ -102,29 +94,6 @@ public class VoiceInterviewProperties {
     }
 
     @Data
-    public static class AliyunConfig {
-        private SttConfig stt = new SttConfig();
-        private TtsConfig tts = new TtsConfig();
-    }
-
-    @Data
-    public static class SttConfig {
-        private String appKey;
-        private String accessKey;
-        private String format = "opus";
-        private int sampleRate = 16000;
-    }
-
-    @Data
-    public static class TtsConfig {
-        private String appKey;
-        private String accessKey;
-        private String voice = "xiaoyun";
-        private String format = "mp3";
-        private int sampleRate = 16000;
-    }
-
-    @Data
     public static class RateLimitConfig {
         private int maxPerSession = 10;
         private int maxPerIp = 3;
@@ -140,37 +109,33 @@ public class VoiceInterviewProperties {
         private int chunkDuration = 2000; // 2 seconds
     }
 
-    @Data
-    public static class QwenConfig {
-        private AsrConfig asr = new AsrConfig();
-        private QwenTtsConfig tts = new QwenTtsConfig();
-    }
-
+    /**
+     * OpenAI Realtime 兼容协议的流式 ASR 配置（WebSocket，服务端 VAD 断句 + 实时字幕）。
+     */
     @Data
     public static class AsrConfig {
-        private String url = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime";
-        private String model = "qwen3-asr-flash-realtime";
+        private String url = "wss://api.openai.com/v1/realtime";
+        private String model = "gpt-4o-transcribe";
         private String apiKey;
         private String language = "zh";
-        private String format = "pcm";
+        private String format = "pcm16";
         private int sampleRate = 16000;
         private boolean enableTurnDetection = true;
         private String turnDetectionType = "server_vad";
-        private float turnDetectionThreshold = 0.0f;
+        private float turnDetectionThreshold = 0.5f;
         private int turnDetectionSilenceDurationMs = 1000;
     }
 
+    /**
+     * OpenAI /v1/audio/speech 兼容端点的 TTS 配置（PCM 输出固定 24 kHz 16 位小端单声道）。
+     */
     @Data
-    public static class QwenTtsConfig {
-        private String model = "qwen3-tts-flash-realtime";
+    public static class OpenAiTtsConfig {
+        private String baseUrl = "https://api.openai.com";
+        private String model = "gpt-4o-mini-tts";
         private String apiKey;
-        private String voice = "Cherry";
-        private String format = "pcm";
-        private int sampleRate = 24000;
-        private String mode = "commit";
-        private String languageType = "Chinese";
-        private float speechRate = 1.0f;
-        private int volume = 60;
+        private String voice = "alloy";
+        private float speed = 1.0f;
     }
 
     @Data
