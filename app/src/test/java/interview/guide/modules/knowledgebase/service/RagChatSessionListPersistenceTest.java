@@ -55,6 +55,7 @@ class RagChatSessionListPersistenceTest {
   @Autowired private EntityManagerFactory entityManagerFactory;
   @PersistenceContext private EntityManager entityManager;
 
+  @MockitoBean private KnowledgeBaseListService listService;
   @MockitoBean private KnowledgeBaseQueryService queryService;
   @MockitoBean private RagChatMapper ragChatMapper;
   @MockitoBean private KnowledgeBaseMapper knowledgeBaseMapper;
@@ -118,7 +119,7 @@ class RagChatSessionListPersistenceTest {
     statistics.setStatisticsEnabled(true);
     statistics.clear();
 
-    List<SessionListItemDTO> items = service.listSessions();
+    List<SessionListItemDTO> items = service.listSessions(1L);
 
     assertThat(statistics.getPrepareStatementCount()).isOne();
     assertThat(statistics.getEntityLoadCount()).isZero();
@@ -128,6 +129,7 @@ class RagChatSessionListPersistenceTest {
 
   private KnowledgeBaseEntity library(String name) {
     var kb = new KnowledgeBaseEntity();
+    kb.setUserId(1L);
     kb.setName(name);
     kb.setFileHash("hash-" + (++librarySeq));
     kb.setOriginalFilename(name + ".txt");
@@ -138,6 +140,7 @@ class RagChatSessionListPersistenceTest {
                                        LocalDateTime updatedAt, int messageCount,
                                        KnowledgeBaseEntity... knowledgeBases) {
     var conversation = new RagChatSessionEntity();
+    conversation.setUserId(1L);
     conversation.setTitle(title);
     conversation.setStatus(status);
     conversation.setIsPinned(isPinned);

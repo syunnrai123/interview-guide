@@ -92,9 +92,10 @@ class InterviewSessionIdempotencyTest {
     entity.setSessionId(existingSessionId);
     entity.setRequestId(requestId);
     when(redisService.get("interview:create:result:" + requestId)).thenReturn(null);
-    when(persistenceService.findByRequestId(requestId)).thenReturn(Optional.of(entity));
+    when(persistenceService.findByRequestId(1L, requestId)).thenReturn(Optional.of(entity));
     CachedSession cached = new CachedSession(
         existingSessionId,
+        1L,
         "",
         null,
         null,
@@ -118,7 +119,7 @@ class InterviewSessionIdempotencyTest {
         requestId
     );
 
-    InterviewSessionDTO result = service.createSession(request);
+    InterviewSessionDTO result = service.createSession(request, 1L);
 
     assertThat(result.sessionId()).isEqualTo(existingSessionId);
     verify(questionService, never()).generateQuestionsBySkill(
@@ -131,17 +132,17 @@ class InterviewSessionIdempotencyTest {
     executeLockedOperation();
     var first = InterviewQuestionDTO.create(0, "什么是 JVM？", "Java", "Java");
     var second = InterviewQuestionDTO.create(1, "什么是 JIT？", "Java", "Java");
-    var session = new CachedSession("sid", "", null, null, null, List.of(first, second),
+    var session = new CachedSession("sid", 1L, "", null, null, null, List.of(first, second),
         0, SessionStatus.CREATED, objectMapper);
     when(sessionCache.getSession("sid")).thenReturn(Optional.of(session));
     var request = new SubmitAnswerRequest("sid", 0, "正式回答");
 
-    var response = service.submitAnswer(request);
+    var response = service.submitAnswer(request, 1L);
 
     assertThat(response.currentIndex()).isEqualTo(1);
     var writes = inOrder(sessionCache, persistenceService);
     writes.verify(sessionCache).invalidateProgress("sid");
-    writes.verify(persistenceService).submitAnswer(request, first, 1, false);
+    writes.verify(persistenceService).submitAnswer(request, first, 1, false, 1L);
     writes.verify(sessionCache).saveProgress(session, List.of(first.withAnswer("正式回答"), second),
         1, SessionStatus.IN_PROGRESS);
     verifyNoInteractions(evaluateStreamProducer);
@@ -152,14 +153,14 @@ class InterviewSessionIdempotencyTest {
   void propagatesLockFailureWhenResumingExistingInterview() {
     var existing = new InterviewSessionEntity();
     existing.setSessionId("sid");
-    when(persistenceService.findUnfinishedSession(7L)).thenReturn(Optional.of(existing));
+    when(persistenceService.findUnfinishedSession(1L, 7L)).thenReturn(Optional.of(existing));
     var failure = new BusinessException(ErrorCode.INTERNAL_ERROR, "获取锁失败");
     when(redisService.executeWithLock(anyString(), anyLong(), anyLong(), any(), any()))
         .thenThrow(failure);
     var request = new CreateInterviewRequest("", 3, 7L, false, "glm", "java-backend", "mid",
         null, null, null);
 
-    assertThatThrownBy(() -> service.createSession(request)).isSameAs(failure);
+    assertThatThrownBy(() -> service.createSession(request, 1L)).isSameAs(failure);
     verifyNoInteractions(questionService);
   }
 
@@ -168,10 +169,10 @@ class InterviewSessionIdempotencyTest {
   void requiresDurableQuestionsWithoutRequestId() {
     var request = new CreateInterviewRequest("", 2, null, true, "glm", "java-backend", "mid",
         null, null, null);
-    when(persistenceService.saveSession(anyString(), any(), anyInt(), any(), any(), any(), any()))
+    when(persistenceService.saveSession(any(), anyString(), any(), anyInt(), any(), any(), any(), any()))
         .thenThrow(new IllegalStateException("模拟写库失败"));
 
-    assertThatThrownBy(() -> service.createSession(request)).isInstanceOf(BusinessException.class);
+    assertThatThrownBy(() -> service.createSession(request, 1L)).isInstanceOf(BusinessException.class);
     verifyNoInteractions(sessionCache);
   }
 }

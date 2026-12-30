@@ -1,5 +1,8 @@
 package interview.guide.modules.knowledgebase;
 
+import interview.guide.modules.auth.model.AccountPrincipal;
+import interview.guide.modules.auth.model.AccountRole;
+import interview.guide.modules.auth.model.UserAccountEntity;
 import interview.guide.modules.knowledgebase.model.RagChatDTO.SendMessageRequest;
 import interview.guide.modules.knowledgebase.service.RagChatSessionService;
 import org.junit.jupiter.api.DisplayName;
@@ -28,15 +31,26 @@ class RagChatControllerTest {
   @InjectMocks
   private RagChatController controller;
 
+  private AccountPrincipal principal() {
+    UserAccountEntity account = new UserAccountEntity();
+    account.setId(1L);
+    account.setUsername("tester");
+    account.setRole(AccountRole.USER);
+    account.setEnabled(true);
+    account.setSessionVersion(0L);
+    return new AccountPrincipal(account);
+  }
+
   @Test
   @DisplayName("客户端中断时应保存已经生成的部分回答")
   void shouldPersistPartialAnswerWhenClientCancels() {
-    when(sessionService.prepareStreamMessage(1L, "什么是 RAG"))
+    when(sessionService.prepareStreamMessage(1L, 1L, "什么是 RAG"))
         .thenReturn(10L);
-    when(sessionService.getStreamAnswer(1L, "什么是 RAG"))
+    when(sessionService.getStreamAnswer(1L, 1L, "什么是 RAG"))
         .thenReturn(Flux.concat(Flux.just("部分回答"), Flux.never()));
 
     Flux<ServerSentEvent<String>> response = controller.sendMessageStream(
+        principal(),
         1L,
         new SendMessageRequest("什么是 RAG")
     );
@@ -52,12 +66,13 @@ class RagChatControllerTest {
   @Test
   @DisplayName("首个分片前中断时也应结束消息占位")
   void shouldCompletePlaceholderWhenClientCancelsBeforeFirstChunk() {
-    when(sessionService.prepareStreamMessage(2L, "解释向量检索"))
+    when(sessionService.prepareStreamMessage(1L, 2L, "解释向量检索"))
         .thenReturn(20L);
-    when(sessionService.getStreamAnswer(2L, "解释向量检索"))
+    when(sessionService.getStreamAnswer(1L, 2L, "解释向量检索"))
         .thenReturn(Flux.never());
 
     Flux<ServerSentEvent<String>> response = controller.sendMessageStream(
+        principal(),
         2L,
         new SendMessageRequest("解释向量检索")
     );

@@ -190,6 +190,8 @@ class VoiceInterviewWebSocketHandlerTest {
   private VoiceInterviewWebSocketHandler newHandler(
       VoiceInterviewProperties properties,
       ObjectMapper handlerObjectMapper) {
+    interview.guide.common.config.AuthProperties authProperties =
+        new interview.guide.common.config.AuthProperties();
     return new VoiceInterviewWebSocketHandler(
         handlerObjectMapper,
         sttService,
@@ -199,6 +201,7 @@ class VoiceInterviewWebSocketHandlerTest {
         voiceContextCompressor,
         voiceHistoryLoader,
         properties,
+        authProperties,
         meterRegistryProvider
     );
   }

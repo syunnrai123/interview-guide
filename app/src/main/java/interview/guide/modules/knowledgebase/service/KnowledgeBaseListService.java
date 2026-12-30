@@ -27,7 +27,7 @@ import java.util.Optional;
 
 /**
  * 知识库查询服务
- * 负责知识库列表和详情的查询
+ * 负责当前用户知识库列表和详情的查询
  */
 @Slf4j
 @Service
@@ -40,58 +40,67 @@ public class KnowledgeBaseListService {
     private final FileStorageService fileStorageService;
 
     /**
-     * 获取知识库列表（支持状态过滤和排序）
-     * 
+     * 获取当前用户的知识库列表（支持状态过滤和排序）
+     *
+     * @param userId 当前登录用户ID
      * @param vectorStatus 向量化状态，null 表示不过滤
      * @param sortBy 排序字段，null 或 "time" 表示按时间排序
      * @return 知识库列表
      */
-    public List<KnowledgeBaseListItemDTO> listKnowledgeBases(VectorStatus vectorStatus, String sortBy) {
+    public List<KnowledgeBaseListItemDTO> listKnowledgeBases(Long userId, VectorStatus vectorStatus, String sortBy) {
         List<KnowledgeBaseEntity> entities;
-        
+
         // 如果指定了状态，按状态过滤
         if (vectorStatus != null) {
-            entities = knowledgeBaseRepository.findByVectorStatusOrderByUploadedAtDesc(vectorStatus);
+            entities = knowledgeBaseRepository.findByUserIdAndVectorStatusOrderByUploadedAtDesc(userId, vectorStatus);
         } else {
-            // 否则获取所有知识库
-            entities = knowledgeBaseRepository.findAllByOrderByUploadedAtDesc();
+            // 否则获取当前用户的所有知识库
+            entities = knowledgeBaseRepository.findByUserIdOrderByUploadedAtDesc(userId);
         }
-        
+
         // 如果指定了排序字段，在内存中排序
         if (sortBy != null && !sortBy.isBlank() && !sortBy.equalsIgnoreCase("time")) {
             entities = sortEntities(entities, sortBy);
         }
-        
+
         return knowledgeBaseMapper.toListItemDTOList(entities);
     }
 
     /**
-     * 获取所有知识库列表（保持向后兼容）
+     * 根据ID和所属用户获取知识库详情
      */
-    public List<KnowledgeBaseListItemDTO> listKnowledgeBases() {
-        return listKnowledgeBases(null, null);
-    }
-
-    /**
-     * 按向量化状态获取知识库列表（保持向后兼容）
-     */
-    public List<KnowledgeBaseListItemDTO> listKnowledgeBasesByStatus(VectorStatus vectorStatus) {
-        return listKnowledgeBases(vectorStatus, null);
-    }
-
-    /**
-     * 根据ID获取知识库详情
-     */
-    public Optional<KnowledgeBaseListItemDTO> getKnowledgeBase(Long id) {
-        return knowledgeBaseRepository.findById(id)
+    public Optional<KnowledgeBaseListItemDTO> getKnowledgeBase(Long userId, Long id) {
+        return knowledgeBaseRepository.findByIdAndUserId(id, userId)
             .map(knowledgeBaseMapper::toListItemDTO);
     }
 
     /**
-     * 根据ID获取知识库实体（用于删除等操作）
+     * 根据ID和所属用户获取知识库实体（用于删除等操作）
      */
-    public Optional<KnowledgeBaseEntity> getKnowledgeBaseEntity(Long id) {
-        return knowledgeBaseRepository.findById(id);
+    public Optional<KnowledgeBaseEntity> getKnowledgeBaseEntity(Long userId, Long id) {
+        return knowledgeBaseRepository.findByIdAndUserId(id, userId);
+    }
+
+    /**
+     * 根据ID和所属用户获取知识库实体，不存在时抛出业务异常
+     */
+    public KnowledgeBaseEntity requireOwnedKnowledgeBase(Long userId, Long id) {
+        return knowledgeBaseRepository.findByIdAndUserId(id, userId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在"));
+    }
+
+    /**
+     * 校验知识库 ID 列表全部属于当前用户（批量单次查询），任一不存在或越权时抛出异常。
+     */
+    public void requireAllOwned(Long userId, List<Long> knowledgeBaseIds) {
+        if (knowledgeBaseIds == null || knowledgeBaseIds.isEmpty()) {
+            throw new BusinessException(ErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在");
+        }
+        List<Long> distinctIds = knowledgeBaseIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (distinctIds.isEmpty()
+            || distinctIds.size() != knowledgeBaseRepository.countByIdInAndUserId(distinctIds, userId)) {
+            throw new BusinessException(ErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在");
+        }
     }
 
     /**
@@ -118,32 +127,31 @@ public class KnowledgeBaseListService {
     // ========== 分类管理 ==========
 
     /**
-     * 获取所有分类
+     * 获取当前用户的所有分类
      */
-    public List<String> getAllCategories() {
-        return knowledgeBaseRepository.findAllCategories();
+    public List<String> getAllCategories(Long userId) {
+        return knowledgeBaseRepository.findAllCategories(userId);
     }
 
     /**
-     * 根据分类获取知识库列表
+     * 根据分类获取当前用户的知识库列表
      */
-    public List<KnowledgeBaseListItemDTO> listByCategory(String category) {
+    public List<KnowledgeBaseListItemDTO> listByCategory(Long userId, String category) {
         List<KnowledgeBaseEntity> entities;
         if (category == null || category.isBlank()) {
-            entities = knowledgeBaseRepository.findByCategoryIsNullOrderByUploadedAtDesc();
+            entities = knowledgeBaseRepository.findByUserIdAndCategoryIsNullOrderByUploadedAtDesc(userId);
         } else {
-            entities = knowledgeBaseRepository.findByCategoryOrderByUploadedAtDesc(category);
+            entities = knowledgeBaseRepository.findByUserIdAndCategoryOrderByUploadedAtDesc(userId, category);
         }
         return knowledgeBaseMapper.toListItemDTOList(entities);
     }
 
     /**
-     * 更新知识库分类
+     * 更新当前用户的知识库分类
      */
     @Transactional
-    public void updateCategory(Long id, String category) {
-        KnowledgeBaseEntity entity = knowledgeBaseRepository.findById(id)
-            .orElseThrow(() -> new BusinessException(ErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在"));
+    public void updateCategory(Long userId, Long id, String category) {
+        KnowledgeBaseEntity entity = requireOwnedKnowledgeBase(userId, id);
         entity.setCategory(category != null && !category.isBlank() ? category : null);
         knowledgeBaseRepository.save(entity);
         log.info("更新知识库分类: id={}, category={}", id, category);
@@ -152,25 +160,18 @@ public class KnowledgeBaseListService {
     // ========== 搜索功能 ==========
 
     /**
-     * 按关键词搜索知识库
+     * 按关键词搜索当前用户的知识库
      */
-    public List<KnowledgeBaseListItemDTO> search(String keyword) {
+    public List<KnowledgeBaseListItemDTO> search(Long userId, String keyword) {
         if (keyword == null || keyword.isBlank()) {
-            return listKnowledgeBases();
+            return listKnowledgeBases(userId, null, null);
         }
         return knowledgeBaseMapper.toListItemDTOList(
-            knowledgeBaseRepository.searchByKeyword(keyword.trim())
+            knowledgeBaseRepository.searchByKeyword(userId, keyword.trim())
         );
     }
 
     // ========== 排序功能 ==========
-
-    /**
-     * 按指定字段排序获取知识库列表（保持向后兼容）
-     */
-    public List<KnowledgeBaseListItemDTO> listSorted(String sortBy) {
-        return listKnowledgeBases(null, sortBy);
-    }
 
     /**
      * 在内存中对实体列表排序
@@ -193,14 +194,14 @@ public class KnowledgeBaseListService {
     // ========== 统计功能 ==========
 
     /**
-     * 获取知识库统计信息
-     * 知识库侧指标由一条聚合查询取出；总提问次数从用户消息数统计，确保多知识库提问只算一次
+     * 获取当前用户的知识库统计信息
+     * 知识库侧指标由一条聚合查询取出；总提问次数从当前用户消息数统计，确保多知识库提问只算一次
      */
-    public KnowledgeBaseStatsDTO getStatistics() {
-        KnowledgeBaseStatsSummaryDTO summary = knowledgeBaseRepository.aggregateStatistics();
+    public KnowledgeBaseStatsDTO getStatistics(Long userId) {
+        KnowledgeBaseStatsSummaryDTO summary = knowledgeBaseRepository.aggregateStatistics(userId);
         return new KnowledgeBaseStatsDTO(
             summary.totalCount(),
-            ragChatMessageRepository.countByType(MessageType.USER),  // 真正的提问次数
+            ragChatMessageRepository.countByTypeAndUserId(MessageType.USER, userId),  // 真正的提问次数
             summary.totalAccessCount(),
             summary.completedCount(),
             summary.processingCount()
@@ -210,11 +211,10 @@ public class KnowledgeBaseListService {
     // ========== 下载功能 ==========
 
     /**
-     * 下载知识库文件
+     * 下载当前用户的知识库文件
      */
-    public byte[] downloadFile(Long id) {
-        KnowledgeBaseEntity entity = knowledgeBaseRepository.findById(id)
-            .orElseThrow(() -> new BusinessException(ErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在"));
+    public byte[] downloadFile(Long userId, Long id) {
+        KnowledgeBaseEntity entity = requireOwnedKnowledgeBase(userId, id);
 
         String storageKey = entity.getStorageKey();
         if (storageKey == null || storageKey.isBlank()) {
@@ -226,10 +226,9 @@ public class KnowledgeBaseListService {
     }
 
     /**
-     * 获取知识库文件信息（用于下载）
+     * 获取当前用户的知识库文件信息（用于下载）
      */
-    public KnowledgeBaseEntity getEntityForDownload(Long id) {
-        return knowledgeBaseRepository.findById(id)
-            .orElseThrow(() -> new BusinessException(ErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在"));
+    public KnowledgeBaseEntity getEntityForDownload(Long userId, Long id) {
+        return requireOwnedKnowledgeBase(userId, id);
     }
 }

@@ -59,6 +59,7 @@ class QuestionGenerationTransactionTest {
   @DisplayName("多次补投不扣重试次数，执行超时和生成失败共用上限，重新提交从零开始")
   void retryLimitSurvivesRecoveryAndResetsForNewTask() {
     var kb = new KnowledgeBaseEntity();
+    kb.setUserId(1L);
     kb.setName("超时演练");
     kb.setFileHash("retry-test-hash");
     kb.setOriginalFilename("retry.txt");
@@ -97,6 +98,7 @@ class QuestionGenerationTransactionTest {
   @DisplayName("重领后旧执行先提交无效，新执行写入失败回滚旧草稿，成功后仅替换草稿")
   void onlyReclaimedOwnerMayReplaceDrafts() {
     var kb = new KnowledgeBaseEntity();
+    kb.setUserId(1L);
     kb.setName("演练附件");
     kb.setFileHash("test-hash");
     kb.setOriginalFilename("test.txt");

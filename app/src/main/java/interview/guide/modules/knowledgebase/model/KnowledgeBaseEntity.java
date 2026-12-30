@@ -11,7 +11,7 @@ import java.time.LocalDateTime;
 @Entity
 @DynamicUpdate
 @Table(name = "knowledge_bases", indexes = {
-    @Index(name = "idx_kb_hash", columnList = "fileHash", unique = true),
+    @Index(name = "idx_kb_user_hash", columnList = "user_id,fileHash", unique = true),
     @Index(name = "idx_kb_category", columnList = "category")
 })
 public class KnowledgeBaseEntity {
@@ -20,8 +20,12 @@ public class KnowledgeBaseEntity {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    // 文件内容的SHA-256哈希值，用于去重
-    @Column(nullable = false, unique = true, length = 64)
+    // 所属用户（按登录账号隔离知识库）
+    @Column(name = "user_id", nullable = false, updatable = false)
+    private Long userId;
+
+    // 文件内容的SHA-256哈希值，用于账号内去重
+    @Column(nullable = false, length = 64)
     private String fileHash;
 
     // 知识库名称（用户自定义或从文件名提取）
@@ -149,7 +153,15 @@ public class KnowledgeBaseEntity {
     public Long getId() {
         return id;
     }
-    
+
+    public Long getUserId() {
+        return userId;
+    }
+
+    public void setUserId(Long userId) {
+        this.userId = userId;
+    }
+
     public void setId(Long id) {
         this.id = id;
     }

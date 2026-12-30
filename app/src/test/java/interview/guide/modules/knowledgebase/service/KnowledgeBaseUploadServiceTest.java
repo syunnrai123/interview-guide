@@ -39,6 +39,8 @@ class KnowledgeBaseUploadServiceTest {
   @Mock
   private KnowledgeBasePersistenceService persistenceService;
   @Mock
+  private KnowledgeBaseListService listService;
+  @Mock
   private FileStorageService storageService;
   @Mock
   private KnowledgeBaseRepository knowledgeBaseRepository;
@@ -53,9 +55,9 @@ class KnowledgeBaseUploadServiceTest {
 
   @BeforeEach
   void setUp() {
-    service = new KnowledgeBaseUploadService(parseService, persistenceService, storageService,
-        knowledgeBaseRepository, fileValidationService, fileHashService, vectorizeStreamProducer,
-        new KnowledgeBaseUploadLimiter(new KnowledgeBaseUploadProperties()));
+    service = new KnowledgeBaseUploadService(parseService, persistenceService, listService,
+        storageService, knowledgeBaseRepository, fileValidationService, fileHashService,
+        vectorizeStreamProducer, new KnowledgeBaseUploadLimiter(new KnowledgeBaseUploadProperties()));
   }
 
   @Test
@@ -64,18 +66,18 @@ class KnowledgeBaseUploadServiceTest {
     MultipartFile file = new MockMultipartFile("file", "a.pdf", "application/pdf", new byte[] {1, 2, 3});
     when(parseService.detectContentType(file)).thenReturn("application/pdf");
     when(fileHashService.calculateHash(file)).thenReturn("hash-1");
-    when(knowledgeBaseRepository.findByFileHash("hash-1")).thenReturn(Optional.empty());
+    when(knowledgeBaseRepository.findByUserIdAndFileHash(1L, "hash-1")).thenReturn(Optional.empty());
     when(storageService.uploadKnowledgeBase(file)).thenReturn("kb/1");
     when(storageService.getFileUrl("kb/1")).thenReturn("http://rustfs/kb/1");
     KnowledgeBaseEntity saved = new KnowledgeBaseEntity();
     saved.setId(11L);
     saved.setName("a.pdf");
     saved.setFileSize(3L);
-    when(persistenceService.saveKnowledgeBase(any(), anyString(), any(), anyString(), anyString(), anyString()))
+    when(persistenceService.saveKnowledgeBase(any(), any(), anyString(), any(), anyString(), anyString(), anyString()))
         .thenReturn(saved);
 
     when(vectorizeStreamProducer.sendVectorizeTask(11L)).thenReturn(true);
-    Map<String, Object> result = service.uploadKnowledgeBase(file, "测试知识库", "JVM");
+    Map<String, Object> result = service.uploadKnowledgeBase(1L, file, "测试知识库", "JVM");
 
     verify(parseService, never()).parseContent(any(MultipartFile.class));
     verify(parseService, never()).parseContent(any(), anyString());
@@ -96,18 +98,18 @@ class KnowledgeBaseUploadServiceTest {
     MultipartFile file = new MockMultipartFile("file", "a.pdf", "application/pdf", new byte[] {1, 2, 3});
     when(parseService.detectContentType(file)).thenReturn("application/pdf");
     when(fileHashService.calculateHash(file)).thenReturn("hash-2");
-    when(knowledgeBaseRepository.findByFileHash("hash-2")).thenReturn(Optional.empty());
+    when(knowledgeBaseRepository.findByUserIdAndFileHash(1L, "hash-2")).thenReturn(Optional.empty());
     when(storageService.uploadKnowledgeBase(file)).thenReturn("kb/12");
     when(storageService.getFileUrl("kb/12")).thenReturn("http://rustfs/kb/12");
     KnowledgeBaseEntity saved = new KnowledgeBaseEntity();
     saved.setId(12L);
     saved.setName("a.pdf");
     saved.setFileSize(3L);
-    when(persistenceService.saveKnowledgeBase(any(), anyString(), any(), anyString(), anyString(), anyString()))
+    when(persistenceService.saveKnowledgeBase(any(), any(), anyString(), any(), anyString(), anyString(), anyString()))
         .thenReturn(saved);
     when(vectorizeStreamProducer.sendVectorizeTask(12L)).thenReturn(false);
 
-    Map<String, Object> result = service.uploadKnowledgeBase(file, "测试知识库", "JVM");
+    Map<String, Object> result = service.uploadKnowledgeBase(1L, file, "测试知识库", "JVM");
 
     @SuppressWarnings("unchecked")
     Map<String, Object> knowledgeBase = (Map<String, Object>) result.get("knowledgeBase");
@@ -124,13 +126,13 @@ class KnowledgeBaseUploadServiceTest {
     MultipartFile file = new MockMultipartFile("file", "a.pdf", "application/pdf", new byte[] {1, 2, 3});
     when(parseService.detectContentType(file)).thenReturn("application/pdf");
     when(fileHashService.calculateHash(file)).thenReturn("hash-3");
-    when(knowledgeBaseRepository.findByFileHash("hash-3")).thenReturn(Optional.empty());
+    when(knowledgeBaseRepository.findByUserIdAndFileHash(1L, "hash-3")).thenReturn(Optional.empty());
     when(storageService.uploadKnowledgeBase(file)).thenReturn("kb/orphan");
     when(storageService.getFileUrl("kb/orphan")).thenReturn("http://rustfs/kb/orphan");
-    when(persistenceService.saveKnowledgeBase(any(), anyString(), any(), anyString(), anyString(), anyString()))
+    when(persistenceService.saveKnowledgeBase(any(), any(), anyString(), any(), anyString(), anyString(), anyString()))
         .thenThrow(new RuntimeException("db down"));
 
-    assertThatThrownBy(() -> service.uploadKnowledgeBase(file, "测试知识库", "JVM"))
+    assertThatThrownBy(() -> service.uploadKnowledgeBase(1L, file, "测试知识库", "JVM"))
         .isInstanceOf(RuntimeException.class)
         .hasMessageContaining("db down");
 
@@ -145,14 +147,14 @@ class KnowledgeBaseUploadServiceTest {
     MultipartFile file = new MockMultipartFile("file", "a.pdf", "application/pdf", new byte[] {1, 2, 3});
     when(parseService.detectContentType(file)).thenReturn("application/pdf");
     when(fileHashService.calculateHash(file)).thenReturn("hash-4");
-    when(knowledgeBaseRepository.findByFileHash("hash-4")).thenReturn(Optional.empty());
+    when(knowledgeBaseRepository.findByUserIdAndFileHash(1L, "hash-4")).thenReturn(Optional.empty());
     when(storageService.uploadKnowledgeBase(file)).thenReturn("kb/orphan2");
     when(storageService.getFileUrl("kb/orphan2")).thenReturn("http://rustfs/kb/orphan2");
-    when(persistenceService.saveKnowledgeBase(any(), anyString(), any(), anyString(), anyString(), anyString()))
+    when(persistenceService.saveKnowledgeBase(any(), any(), anyString(), any(), anyString(), anyString(), anyString()))
         .thenThrow(new RuntimeException("db down"));
     doThrow(new RuntimeException("s3 delete down")).when(storageService).deleteKnowledgeBase("kb/orphan2");
 
-    assertThatThrownBy(() -> service.uploadKnowledgeBase(file, "测试知识库", "JVM"))
+    assertThatThrownBy(() -> service.uploadKnowledgeBase(1L, file, "测试知识库", "JVM"))
         .isInstanceOf(RuntimeException.class)
         .hasMessageContaining("db down");
   }
@@ -168,7 +170,7 @@ class KnowledgeBaseUploadServiceTest {
     existing.setName("a.pdf");
     existing.setFileSize(3L);
     existing.setVectorStatus(interview.guide.modules.knowledgebase.model.VectorStatus.COMPLETED);
-    when(knowledgeBaseRepository.findByFileHash("hash-dup")).thenReturn(Optional.of(existing));
+    when(knowledgeBaseRepository.findByUserIdAndFileHash(1L, "hash-dup")).thenReturn(Optional.of(existing));
     when(persistenceService.handleDuplicateKnowledgeBase(existing.getId())).thenReturn(Map.of(
         "knowledgeBase", Map.of(
             "id", existing.getId(),
@@ -179,7 +181,7 @@ class KnowledgeBaseUploadServiceTest {
         "storage", Map.of("fileKey", "kb/21", "fileUrl", "http://rustfs/kb/21"),
         "duplicate", true));
 
-    Map<String, Object> result = service.uploadKnowledgeBase(file, "测试知识库", "JVM");
+    Map<String, Object> result = service.uploadKnowledgeBase(1L, file, "测试知识库", "JVM");
 
     @SuppressWarnings("unchecked")
     Map<String, Object> knowledgeBase = (Map<String, Object>) result.get("knowledgeBase");
@@ -194,12 +196,13 @@ class KnowledgeBaseUploadServiceTest {
   void shouldRevectorizeWithIdOnly() {
     KnowledgeBaseEntity kb = new KnowledgeBaseEntity();
     kb.setId(11L);
+    kb.setUserId(1L);
     kb.setStorageKey("kb/11");
     kb.setOriginalFilename("a.pdf");
-    when(knowledgeBaseRepository.findById(11L)).thenReturn(Optional.of(kb));
+    when(listService.requireOwnedKnowledgeBase(1L, 11L)).thenReturn(kb);
     when(vectorizeStreamProducer.sendVectorizeTask(11L)).thenReturn(true);
 
-    service.revectorize(11L);
+    service.revectorize(1L, 11L);
 
     verify(parseService, never()).downloadAndParseContent(anyString(), anyString());
     verify(persistenceService).updateVectorStatusToPending(11L);
@@ -212,12 +215,13 @@ class KnowledgeBaseUploadServiceTest {
   void shouldThrowWhenManualRetryEnqueueFails() {
     KnowledgeBaseEntity kb = new KnowledgeBaseEntity();
     kb.setId(13L);
+    kb.setUserId(1L);
     kb.setStorageKey("kb/13");
     kb.setOriginalFilename("a.pdf");
-    when(knowledgeBaseRepository.findById(13L)).thenReturn(Optional.of(kb));
+    when(listService.requireOwnedKnowledgeBase(1L, 13L)).thenReturn(kb);
     when(vectorizeStreamProducer.sendVectorizeTask(13L)).thenReturn(false);
 
-    assertThatThrownBy(() -> service.revectorize(13L))
+    assertThatThrownBy(() -> service.revectorize(1L, 13L))
         .isInstanceOf(interview.guide.common.exception.BusinessException.class)
         .hasMessageContaining("任务投递失败");
   }

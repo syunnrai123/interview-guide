@@ -30,6 +30,7 @@ public class KnowledgeBaseUploadService {
 
     private final KnowledgeBaseParseService parseService;
     private final KnowledgeBasePersistenceService persistenceService;
+    private final KnowledgeBaseListService listService;
     private final FileStorageService storageService;
     private final KnowledgeBaseRepository knowledgeBaseRepository;
     private final FileValidationService fileValidationService;
@@ -47,12 +48,12 @@ public class KnowledgeBaseUploadService {
      * @param category 分类（可选）
      * @return 上传结果和存储信息（包含duplicate字段，表示是否为重复上传）
      */
-    public Map<String, Object> uploadKnowledgeBase(MultipartFile file, String name, String category) {
-        return uploadLimiter.execute(() -> doUploadKnowledgeBase(file, name, category));
+    public Map<String, Object> uploadKnowledgeBase(Long userId, MultipartFile file, String name, String category) {
+        return uploadLimiter.execute(() -> doUploadKnowledgeBase(userId, file, name, category));
     }
 
     private Map<String, Object> doUploadKnowledgeBase(
-        MultipartFile file, String name, String category) {
+        Long userId, MultipartFile file, String name, String category) {
         // 1. 验证文件
         fileValidationService.validateFile(file, MAX_FILE_SIZE, "知识库");
 
@@ -63,9 +64,10 @@ public class KnowledgeBaseUploadService {
         String contentType = parseService.detectContentType(file);
         validateContentType(contentType, fileName);
 
-        // 3. 检查知识库是否已存在（去重）
+        // 3. 检查当前用户是否已上传相同文件（账号内去重）
         String fileHash = fileHashService.calculateHash(file);
-        Optional<KnowledgeBaseEntity> existingKb = knowledgeBaseRepository.findByFileHash(fileHash);
+        Optional<KnowledgeBaseEntity> existingKb =
+            knowledgeBaseRepository.findByUserIdAndFileHash(userId, fileHash);
         if (existingKb.isPresent()) {
             log.info("检测到重复知识库: hash={}", fileHash);
             return persistenceService.handleDuplicateKnowledgeBase(existingKb.get().getId());
@@ -79,7 +81,7 @@ public class KnowledgeBaseUploadService {
         // 5. 保存知识库元数据到数据库（状态为 PENDING）；失败时补偿删除孤儿对象（按 fileKey，不删实体——此时还没有实体）
         KnowledgeBaseEntity savedKb;
         try {
-            savedKb = persistenceService.saveKnowledgeBase(file, name, category, fileKey, fileUrl, fileHash);
+            savedKb = persistenceService.saveKnowledgeBase(userId, file, name, category, fileKey, fileUrl, fileHash);
         } catch (Exception dbError) {
             compensateOrphanObject(fileKey, dbError);
             throw dbError;
@@ -143,9 +145,8 @@ public class KnowledgeBaseUploadService {
      *
      * @param kbId 知识库ID
      */
-    public void revectorize(Long kbId) {
-        KnowledgeBaseEntity kb = knowledgeBaseRepository.findById(kbId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "知识库不存在"));
+    public void revectorize(Long userId, Long kbId) {
+        KnowledgeBaseEntity kb = listService.requireOwnedKnowledgeBase(userId, kbId);
 
         if (kb.getStorageKey() == null || kb.getStorageKey().trim().isEmpty()
             || kb.getOriginalFilename() == null || kb.getOriginalFilename().trim().isEmpty()) {

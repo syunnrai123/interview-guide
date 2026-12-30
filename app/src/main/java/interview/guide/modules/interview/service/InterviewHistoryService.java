@@ -37,8 +37,9 @@ public class InterviewHistoryService {
      * 获取面试会话详情
      */
     @Transactional(readOnly = true)
-    public InterviewDetailDTO getInterviewDetail(String sessionId) {
-        Optional<InterviewSessionEntity> sessionOpt = interviewPersistenceService.findBySessionId(sessionId);
+    public InterviewDetailDTO getInterviewDetail(Long userId, String sessionId) {
+        Optional<InterviewSessionEntity> sessionOpt =
+            interviewPersistenceService.findOwnedSession(userId, sessionId);
         if (sessionOpt.isEmpty()) {
             throw new BusinessException(ErrorCode.INTERVIEW_SESSION_NOT_FOUND);
         }
@@ -146,8 +147,9 @@ public class InterviewHistoryService {
     /**
      * 导出面试报告为PDF
      */
-    public byte[] exportInterviewPdf(String sessionId) {
-        Optional<InterviewSessionEntity> sessionOpt = interviewPersistenceService.findBySessionId(sessionId);
+    public byte[] exportInterviewPdf(Long userId, String sessionId) {
+        Optional<InterviewSessionEntity> sessionOpt =
+            interviewPersistenceService.findOwnedSession(userId, sessionId);
         if (sessionOpt.isEmpty()) {
             throw new BusinessException(ErrorCode.INTERVIEW_SESSION_NOT_FOUND);
         }

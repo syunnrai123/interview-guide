@@ -124,7 +124,7 @@ class VoiceInterviewServiceTest {
             when(sessionRepository.save(any(VoiceInterviewSessionEntity.class))).thenReturn(savedSession);
 
             // When
-            SessionResponseDTO response = voiceInterviewService.createSession(request);
+            SessionResponseDTO response = voiceInterviewService.createSession(request, 1L);
 
             // Then
             assertNotNull(response);
@@ -161,7 +161,7 @@ class VoiceInterviewServiceTest {
             when(sessionRepository.save(any(VoiceInterviewSessionEntity.class))).thenReturn(savedSession);
 
             // When
-            SessionResponseDTO response = voiceInterviewService.createSession(request);
+            SessionResponseDTO response = voiceInterviewService.createSession(request, 1L);
 
             // Then
             assertEquals("TECH", response.getCurrentPhase());
@@ -193,7 +193,7 @@ class VoiceInterviewServiceTest {
                     ArgumentCaptor.forClass(VoiceInterviewSessionEntity.class);
             when(sessionRepository.save(captor.capture())).thenReturn(savedSession);
 
-            voiceInterviewService.createSession(request);
+            voiceInterviewService.createSession(request, 1L);
 
             // Then
             VoiceInterviewSessionEntity captured = captor.getValue();

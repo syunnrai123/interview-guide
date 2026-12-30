@@ -47,18 +47,18 @@ public class InterviewPersistenceService {
      * 保存新的面试会话（支持可选简历）
      */
     @Transactional(rollbackFor = Exception.class)
-    public InterviewSessionEntity saveSession(String sessionId, Long resumeId,
+    public InterviewSessionEntity saveSession(Long userId, String sessionId, Long resumeId,
                                               int totalQuestions,
                                               List<InterviewQuestionDTO> questions,
                                               String llmProvider,
                                               String skillId,
                                               String difficulty) {
-        return saveSession(sessionId, resumeId, totalQuestions, questions, llmProvider, skillId, difficulty,
+        return saveSession(userId, sessionId, resumeId, totalQuestions, questions, llmProvider, skillId, difficulty,
             "NORMAL", null, null);
     }
 
     @Transactional(rollbackFor = Exception.class)
-    public InterviewSessionEntity saveSession(String sessionId, Long resumeId,
+    public InterviewSessionEntity saveSession(Long userId, String sessionId, Long resumeId,
                                               int totalQuestions,
                                               List<InterviewQuestionDTO> questions,
                                               String llmProvider,
@@ -67,23 +67,23 @@ public class InterviewPersistenceService {
                                               String sourceType,
                                               Long knowledgeBaseId,
                                               String interviewCategory) {
-        return saveSessionInternal(sessionId, resumeId, totalQuestions, questions, llmProvider,
+        return saveSessionInternal(userId, sessionId, resumeId, totalQuestions, questions, llmProvider,
             skillId, difficulty, sourceType, knowledgeBaseId, interviewCategory, null);
     }
 
     @Transactional(rollbackFor = Exception.class)
-    public InterviewSessionEntity saveIdempotentSession(String sessionId, Long resumeId,
+    public InterviewSessionEntity saveIdempotentSession(Long userId, String sessionId, Long resumeId,
                                                         int totalQuestions,
                                                         List<InterviewQuestionDTO> questions,
                                                         String llmProvider,
                                                         String skillId,
                                                         String difficulty,
                                                         String requestId) {
-        return saveSessionInternal(sessionId, resumeId, totalQuestions, questions, llmProvider,
+        return saveSessionInternal(userId, sessionId, resumeId, totalQuestions, questions, llmProvider,
             skillId, difficulty, "NORMAL", null, null, requestId);
     }
 
-    private InterviewSessionEntity saveSessionInternal(String sessionId, Long resumeId,
+    private InterviewSessionEntity saveSessionInternal(Long userId, String sessionId, Long resumeId,
                                                        int totalQuestions,
                                                        List<InterviewQuestionDTO> questions,
                                                        String llmProvider,
@@ -95,6 +95,7 @@ public class InterviewPersistenceService {
                                                        String requestId) {
         try {
             InterviewSessionEntity session = new InterviewSessionEntity();
+            session.setUserId(userId);
             session.setSessionId(sessionId);
             session.setRequestId(requestId);
             session.setTotalQuestions(totalQuestions);
@@ -166,8 +167,9 @@ public class InterviewPersistenceService {
      */
     @Transactional(rollbackFor = Exception.class)
     public void submitAnswer(SubmitAnswerRequest request, InterviewQuestionDTO question,
-                             int nextIndex, boolean completed) {
-        InterviewSessionEntity session = sessionRepository.findBySessionIdForUpdate(request.sessionId())
+                             int nextIndex, boolean completed, Long userId) {
+        InterviewSessionEntity session = sessionRepository
+            .findBySessionIdAndUserIdForUpdate(request.sessionId(), userId)
             .orElseThrow(() -> new BusinessException(ErrorCode.INTERVIEW_SESSION_NOT_FOUND));
         if (session.getStatus() == SessionStatus.COMPLETED || session.getStatus() == SessionStatus.EVALUATED) {
             throw new BusinessException(ErrorCode.INTERVIEW_ALREADY_COMPLETED, "面试已结束");
@@ -187,7 +189,7 @@ public class InterviewPersistenceService {
     }
 
     /**
-     * 保存面试答案
+     * 保存面试答案（用户暂存链路，会话归属已在缓存层校验）
      */
     @Transactional(rollbackFor = Exception.class)
     public InterviewAnswerEntity saveAnswer(String sessionId, int questionIndex,
@@ -310,18 +312,25 @@ public class InterviewPersistenceService {
     }
     
     /**
-     * 根据会话ID获取会话
+     * 根据会话ID和所属用户获取会话（用户请求链路必须使用）
      */
-    public Optional<InterviewSessionEntity> findBySessionIdWithResume(String sessionId) {
-        return sessionRepository.findBySessionIdWithResume(sessionId);
+    public Optional<InterviewSessionEntity> findBySessionIdWithResume(Long userId, String sessionId) {
+        return sessionRepository.findBySessionIdAndUserIdWithResume(sessionId, userId);
+    }
+
+    /**
+     * 根据会话ID和所属用户获取会话（不加载关联简历）
+     */
+    public Optional<InterviewSessionEntity> findOwnedSession(Long userId, String sessionId) {
+        return sessionRepository.findBySessionIdAndUserId(sessionId, userId);
     }
 
     public Optional<InterviewSessionEntity> findBySessionId(String sessionId) {
         return sessionRepository.findBySessionId(sessionId);
     }
 
-    public Optional<InterviewSessionEntity> findByRequestId(String requestId) {
-        return sessionRepository.findByRequestId(requestId);
+    public Optional<InterviewSessionEntity> findByRequestId(Long userId, String requestId) {
+        return sessionRepository.findByRequestIdAndUserId(requestId, userId);
     }
     
     /**
@@ -332,11 +341,11 @@ public class InterviewPersistenceService {
     }
 
   /**
-   * 获取所有面试会话列表项（只读，一条投影查询取齐列表字段，不加载实体）
+   * 获取指定用户的面试会话列表项（只读，一条投影查询取齐列表字段，不加载实体）
    */
   @Transactional(readOnly = true)
-  public List<SessionListItemDTO> findAllListItems() {
-    return sessionRepository.findAllListItems();
+  public List<SessionListItemDTO> findAllListItems(Long userId) {
+    return sessionRepository.findAllListItems(userId);
   }
     
     /**
@@ -354,13 +363,14 @@ public class InterviewPersistenceService {
     }
     
     /**
-     * 删除单个面试会话
+     * 删除当前用户的单个面试会话
      * 由于InterviewSessionEntity设置了cascade = CascadeType.ALL, orphanRemoval = true
      * 删除会话会自动删除关联的答案
      */
     @Transactional(rollbackFor = Exception.class)
-    public void deleteSessionBySessionId(String sessionId) {
-        Optional<InterviewSessionEntity> sessionOpt = sessionRepository.findBySessionId(sessionId);
+    public void deleteSessionBySessionId(Long userId, String sessionId) {
+        Optional<InterviewSessionEntity> sessionOpt =
+            sessionRepository.findBySessionIdAndUserId(sessionId, userId);
         if (sessionOpt.isPresent()) {
             sessionRepository.delete(sessionOpt.get());
             log.info("已删除面试会话: sessionId={}", sessionId);
@@ -368,16 +378,17 @@ public class InterviewPersistenceService {
             throw new BusinessException(ErrorCode.INTERVIEW_SESSION_NOT_FOUND);
         }
     }
-    
+
     /**
-     * 查找未完成的面试会话（CREATED或IN_PROGRESS状态）
+     * 查找当前用户未完成的面试会话（CREATED或IN_PROGRESS状态）
      */
-    public Optional<InterviewSessionEntity> findUnfinishedSession(Long resumeId) {
+    public Optional<InterviewSessionEntity> findUnfinishedSession(Long userId, Long resumeId) {
         List<InterviewSessionEntity.SessionStatus> unfinishedStatuses = List.of(
             InterviewSessionEntity.SessionStatus.CREATED,
             InterviewSessionEntity.SessionStatus.IN_PROGRESS
         );
-        return sessionRepository.findFirstByResumeIdAndStatusInOrderByCreatedAtDesc(resumeId, unfinishedStatuses);
+        return sessionRepository.findFirstByResumeIdAndUserIdAndStatusInOrderByCreatedAtDesc(
+            resumeId, userId, unfinishedStatuses);
     }
     
     /**
@@ -390,15 +401,15 @@ public class InterviewPersistenceService {
     private static final int MAX_HISTORICAL_QUESTIONS = 60;
 
     /**
-     * 获取历史提问列表（结构化，按分类压缩用）。
-     * 有 resumeId 时精确匹配 resumeId + skillId；无 resumeId 时按 skillId 查全部（通用模式兜底）。
+     * 获取当前用户的历史提问列表（结构化，按分类压缩用）。
+     * 有 resumeId 时精确匹配 resumeId + skillId；无 resumeId 时按 skillId 查当前用户（通用模式兜底）。
      */
-    public List<HistoricalQuestion> getHistoricalQuestions(String skillId, Long resumeId) {
+    public List<HistoricalQuestion> getHistoricalQuestions(Long userId, String skillId, Long resumeId) {
         List<InterviewSessionEntity> sessions;
         if (resumeId != null) {
             sessions = sessionRepository.findTop10ByResumeIdAndSkillIdOrderByCreatedAtDesc(resumeId, skillId);
         } else {
-            sessions = sessionRepository.findTop10BySkillIdOrderByCreatedAtDesc(skillId);
+            sessions = sessionRepository.findTop10ByUserIdAndSkillIdOrderByCreatedAtDesc(userId, skillId);
         }
 
         log.info("加载历史题目: skillId={}, resumeId={}, 查到 {} 个历史会话", skillId, resumeId, sessions.size());

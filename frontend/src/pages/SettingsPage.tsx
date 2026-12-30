@@ -79,7 +79,9 @@ interface SettingsPageProps {
 
 export default function SettingsPage({ authEnabled = false, session = null }: SettingsPageProps) {
   const isOrdinaryUser = authEnabled && session !== null && !session.admin;
-  const showAccountTab = authEnabled && Boolean(session?.admin);
+  // 管理员维护全局 LLM 配置；普通用户只读查看，账号信息管理对所有人开放
+  const canEditSettings = !isOrdinaryUser;
+  const showAccountTab = authEnabled;
   const [activeTab, setActiveTab] = useState<'providers' | 'accounts'>('providers');
   const [presets, setPresets] = useState<Map<string, ProviderPreset>>(() => new Map());
   const [providers, setProviders] = useState<ProviderItem[]>([]);
@@ -87,7 +89,7 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
   const [embeddingStatus, setEmbeddingStatus] = useState<DefaultProvider | null>(null);
   const defaultEmbeddingProviderId = embeddingStatus?.defaultEmbeddingProvider ?? '';
   const rebuilding = !!embeddingStatus?.pendingEmbeddingProvider && !embeddingStatus.embeddingRebuildFailed;
-  const [loading, setLoading] = useState(!isOrdinaryUser);
+  const [loading, setLoading] = useState(true);
 
   // Modal state
   const [showModal, setShowModal] = useState(false);
@@ -182,12 +184,9 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
   }, [showToast]);
 
   useEffect(() => {
-    if (isOrdinaryUser) {
-      setLoading(false);
-      return;
-    }
+    // 普通用户也读取模型配置做只读展示；未登录的单人模式同样可维护
     loadData();
-  }, [isOrdinaryUser, loadData]);
+  }, [loadData]);
 
   useEffect(() => {
     if (!rebuilding) return;
@@ -516,8 +515,8 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
             </h1>
             <p className="text-slate-500 dark:text-slate-400 mt-0.5 text-sm">
               {isOrdinaryUser
-                ? '管理个人登录密码与账号信息'
-                : showAccountTab
+                ? '查看模型服务配置（由管理员维护）与个人账号信息'
+                : showAccountTab && Boolean(session?.admin)
                   ? '管理聊天模型、向量模型、语音服务与平台账号'
                   : '管理聊天模型、向量模型和模块配置'}
             </p>
@@ -541,7 +540,7 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
               }`}
             >
               <Server className="h-4 w-4" />
-              模型与语音配置
+              {canEditSettings ? '模型与语音配置' : '模型服务（只读）'}
             </button>
             <button
               type="button"
@@ -555,15 +554,13 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
               }`}
             >
               <Users className="h-4 w-4" />
-              账号管理
+              {canEditSettings ? '账号管理' : '账号设置'}
             </button>
           </div>
         )}
       </div>
 
-      {isOrdinaryUser && session ? (
-        <AccountSettingsPanel session={session} onNotify={showToast} />
-      ) : showAccountTab && activeTab === 'accounts' && session ? (
+      {showAccountTab && activeTab === 'accounts' && session ? (
         <AccountSettingsPanel session={session} onNotify={showToast} />
       ) : loading ? (
         <div className="flex items-center justify-center py-20">
@@ -583,17 +580,19 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                 <h2 className="text-lg font-bold text-slate-800 dark:text-white">
                   模型服务
                 </h2>
-                <motion.button
-                  onClick={openCreateModal}
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.98 }}
-                  className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm
-                    bg-gradient-to-r from-primary-500 to-primary-600 text-white shadow-lg shadow-primary-500/25
-                    hover:from-primary-600 hover:to-primary-700 transition-all"
-                >
-                  <Plus className="w-4 h-4" />
-                  新增 Provider
-                </motion.button>
+                {canEditSettings && (
+                  <motion.button
+                    onClick={openCreateModal}
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.98 }}
+                    className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm
+                      bg-gradient-to-r from-primary-500 to-primary-600 text-white shadow-lg shadow-primary-500/25
+                      hover:from-primary-600 hover:to-primary-700 transition-all"
+                  >
+                    <Plus className="w-4 h-4" />
+                    新增 Provider
+                  </motion.button>
+                )}
               </div>
 
               {embeddingStatus?.pendingEmbeddingProvider && (
@@ -607,7 +606,9 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
               {providers.length === 0 ? (
                 <div className="text-center py-16 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
                   <Server className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
-                  <p className="text-slate-500 dark:text-slate-400 text-sm">暂无 Provider，点击上方按钮新增</p>
+                  <p className="text-slate-500 dark:text-slate-400 text-sm">
+                    {canEditSettings ? '暂无 Provider，点击上方按钮新增' : '暂无可用模型服务，请联系管理员配置'}
+                  </p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2">
@@ -696,54 +697,56 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                         </motion.div>
                       )}
 
-                      {/* Card actions */}
-                      <div className={ACTION_BAR_CLASS}>
-                        <button
-                          onClick={() => openEditModal(provider)}
-                          className={`${ACTION_BUTTON_CLASS} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700`}
-                          title="编辑"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                          编辑
-                        </button>
-                        <button
-                          onClick={() => handleTest(provider.id)}
-                          disabled={testingId === provider.id}
-                          className={`${ACTION_BUTTON_CLASS} text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20`}
-                          title="测试连接"
-                        >
-                          {testingId === provider.id
-                            ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            : <RefreshCw className="w-3.5 h-3.5" />
-                          }
-                          测试
-                        </button>
-                        <button
-                          onClick={() => handleSetDefault(provider.id)}
-                          disabled={isGlobalDefault || settingDefault}
-                          className={`${ACTION_BUTTON_CLASS} text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20 disabled:hover:bg-transparent dark:disabled:hover:bg-transparent`}
-                          title="设为默认文字服务"
-                        >
-                          <Plug className="w-3.5 h-3.5" />
-                          设为文字
-                        </button>
-                        <button
-                          onClick={() => handleSetEmbeddingDefault(provider)}
-                          disabled={!canUseEmbedding || isEmbeddingDefault || rebuilding || settingEmbeddingDefault}
-                          className={`${ACTION_BUTTON_CLASS} text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-900/20 disabled:hover:bg-transparent dark:disabled:hover:bg-transparent`}
-                          title={canUseEmbedding ? undefined : '该 Provider 不支持 Embedding'}
-                        >
-                          <Database className="w-3.5 h-3.5" />
-                          {retryRebuild ? '重试重建' : '设为向量'}
-                        </button>
-                        <button
-                          onClick={() => setDeleteConfirmId(provider.id)}
-                          className={`${ACTION_BUTTON_CLASS} ml-auto text-slate-400 hover:bg-red-50 hover:text-red-500 dark:text-slate-500 dark:hover:bg-red-900/20 dark:hover:text-red-300`}
-                          title="删除"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      {/* Card actions（全局配置维护仅管理员可见，普通用户只读） */}
+                      {canEditSettings && (
+                        <div className={ACTION_BAR_CLASS}>
+                          <button
+                            onClick={() => openEditModal(provider)}
+                            className={`${ACTION_BUTTON_CLASS} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700`}
+                            title="编辑"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            编辑
+                          </button>
+                          <button
+                            onClick={() => handleTest(provider.id)}
+                            disabled={testingId === provider.id}
+                            className={`${ACTION_BUTTON_CLASS} text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20`}
+                            title="测试连接"
+                          >
+                            {testingId === provider.id
+                              ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              : <RefreshCw className="w-3.5 h-3.5" />
+                            }
+                            测试
+                          </button>
+                          <button
+                            onClick={() => handleSetDefault(provider.id)}
+                            disabled={isGlobalDefault || settingDefault}
+                            className={`${ACTION_BUTTON_CLASS} text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20 disabled:hover:bg-transparent dark:disabled:hover:bg-transparent`}
+                            title="设为默认文字服务"
+                          >
+                            <Plug className="w-3.5 h-3.5" />
+                            设为文字
+                          </button>
+                          <button
+                            onClick={() => handleSetEmbeddingDefault(provider)}
+                            disabled={!canUseEmbedding || isEmbeddingDefault || rebuilding || settingEmbeddingDefault}
+                            className={`${ACTION_BUTTON_CLASS} text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-900/20 disabled:hover:bg-transparent dark:disabled:hover:bg-transparent`}
+                            title={canUseEmbedding ? undefined : '该 Provider 不支持 Embedding'}
+                          >
+                            <Database className="w-3.5 h-3.5" />
+                            {retryRebuild ? '重试重建' : '设为向量'}
+                          </button>
+                          <button
+                            onClick={() => setDeleteConfirmId(provider.id)}
+                            className={`${ACTION_BUTTON_CLASS} ml-auto text-slate-400 hover:bg-red-50 hover:text-red-500 dark:text-slate-500 dark:hover:bg-red-900/20 dark:hover:text-red-300`}
+                            title="删除"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </motion.div>
                     );
                   })}
@@ -808,26 +811,28 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                         </div>
                       )}
 
-                      <div className={ACTION_BAR_CLASS}>
-                        <button
-                          onClick={openAsrModal}
-                          className={`${ACTION_BUTTON_CLASS} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700`}
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                          编辑
-                        </button>
-                        <button
-                          onClick={handleTestAsr}
-                          disabled={testingAsr}
-                          className={`${ACTION_BUTTON_CLASS} text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20`}
-                        >
-                          {testingAsr
-                            ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            : <RefreshCw className="w-3.5 h-3.5" />
-                          }
-                          测试
-                        </button>
-                      </div>
+                      {canEditSettings && (
+                        <div className={ACTION_BAR_CLASS}>
+                          <button
+                            onClick={openAsrModal}
+                            className={`${ACTION_BUTTON_CLASS} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700`}
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            编辑
+                          </button>
+                          <button
+                            onClick={handleTestAsr}
+                            disabled={testingAsr}
+                            className={`${ACTION_BUTTON_CLASS} text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20`}
+                          >
+                            {testingAsr
+                              ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              : <RefreshCw className="w-3.5 h-3.5" />
+                            }
+                            测试
+                          </button>
+                        </div>
+                      )}
                     </motion.div>
                   )}
 
@@ -868,15 +873,17 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                         />
                       </dl>
 
-                      <div className={ACTION_BAR_CLASS}>
-                        <button
-                          onClick={openTtsModal}
-                          className={`${ACTION_BUTTON_CLASS} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700`}
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                          编辑
-                        </button>
-                      </div>
+                      {canEditSettings && (
+                        <div className={ACTION_BAR_CLASS}>
+                          <button
+                            onClick={openTtsModal}
+                            className={`${ACTION_BUTTON_CLASS} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700`}
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            编辑
+                          </button>
+                        </div>
+                      )}
                     </motion.div>
                   )}
                 </div>

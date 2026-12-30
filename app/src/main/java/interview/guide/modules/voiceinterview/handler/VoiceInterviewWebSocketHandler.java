@@ -3,6 +3,9 @@ package interview.guide.modules.voiceinterview.handler;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
+import interview.guide.common.config.AuthProperties;
+import interview.guide.common.exception.BusinessException;
+import interview.guide.modules.auth.model.AccountPrincipal;
 import interview.guide.modules.voiceinterview.dto.WebSocketControlMessage;
 import interview.guide.modules.voiceinterview.dto.WebSocketSubtitleMessage;
 import interview.guide.modules.voiceinterview.model.VoiceInterviewMessageEntity;
@@ -19,6 +22,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -65,6 +70,7 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
     private final VoiceContextCompressor voiceContextCompressor;
     private final interview.guide.modules.voiceinterview.context.VoiceHistoryLoader voiceHistoryLoader;
     private final VoiceInterviewProperties voiceInterviewProperties;
+    private final AuthProperties authProperties;
     private final ObjectProvider<MeterRegistry> meterRegistryProvider;
 
     /**
@@ -150,6 +156,11 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
         String sessionId = extractSessionId(session);
 
+        if (!requireSessionOwner(session, sessionId)) {
+            session.close(CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+
         // Increase message size limits for audio streaming
         // 1 second of PCM audio @ 16kHz, 16-bit = ~32KB raw, ~42KB base64
         // Set limit to 256KB to allow some buffer and multiple messages
@@ -175,6 +186,37 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
         } catch (Exception e) {
             log.error("Error establishing WebSocket connection for session {}", sessionId, e);
             sendError(safeSession, "初始化语音识别失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 校验 WebSocket 连接者是否拥有该语音面试会话。
+     * 握手时 {@code HttpSessionHandshakeInterceptor} 已把 HTTP Session 的
+     * SecurityContext 复制到 WebSocket attributes；多账号模式下据此校验归属，
+     * 未认证或越权连接直接拒绝。单人模式无登录态，跳过校验。
+     */
+    private boolean requireSessionOwner(WebSocketSession session, String sessionId) {
+        if (!authProperties.isEnabled()) {
+            return true;
+        }
+        SecurityContext context = (SecurityContext) session.getAttributes()
+            .get(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY);
+        if (context == null || context.getAuthentication() == null
+            || !(context.getAuthentication().getPrincipal() instanceof AccountPrincipal principal)) {
+            log.warn("拒绝未认证的语音面试 WebSocket 连接: sessionId={}", sessionId);
+            return false;
+        }
+        try {
+            Long numericSessionId = Long.parseLong(sessionId);
+            interviewService.requireOwnedSession(principal.getUserId(), numericSessionId);
+            return true;
+        } catch (NumberFormatException e) {
+            log.warn("语音面试 WebSocket 会话 ID 非法: sessionId={}", sessionId);
+            return false;
+        } catch (BusinessException e) {
+            log.warn("拒绝越权的语音面试 WebSocket 连接: sessionId={}, userId={}",
+                sessionId, principal.getUserId());
+            return false;
         }
     }
 

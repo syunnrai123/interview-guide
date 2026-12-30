@@ -104,7 +104,8 @@ public class KnowledgeBaseQueryService {
      * @param question 用户问题
      * @return AI回答
      */
-    public String answerQuestion(Long knowledgeBaseId, String question) {
+    public String answerQuestion(Long userId, Long knowledgeBaseId, String question) {
+        listService.requireAllOwned(userId, List.of(knowledgeBaseId));
         return answerQuestion(List.of(knowledgeBaseId), question);
     }
 
@@ -214,7 +215,8 @@ public class KnowledgeBaseQueryService {
     /**
      * 查询知识库并返回完整响应
      */
-    public QueryResponse queryKnowledgeBase(QueryRequest request) {
+    public QueryResponse queryKnowledgeBase(Long userId, QueryRequest request) {
+        listService.requireAllOwned(userId, request.knowledgeBaseIds());
         String answer = answerQuestion(request.knowledgeBaseIds(), request.question());
 
         // 获取知识库名称（多个知识库用逗号分隔）
@@ -228,7 +230,20 @@ public class KnowledgeBaseQueryService {
     }
 
     /**
-     * 流式查询知识库（SSE，无上下文）
+     * 流式查询知识库（SSE，无上下文），仅允许查询当前用户的知识库
+     *
+     * @param userId 当前登录用户ID
+     * @param knowledgeBaseIds 知识库ID列表
+     * @param question 用户问题
+     * @return 流式响应
+     */
+    public Flux<String> answerQuestionStream(Long userId, List<Long> knowledgeBaseIds, String question) {
+        listService.requireAllOwned(userId, knowledgeBaseIds);
+        return answerQuestionStream(knowledgeBaseIds, question, List.of());
+    }
+
+    /**
+     * 流式查询知识库（SSE，无上下文；内部链路，归属已由上游校验）
      *
      * @param knowledgeBaseIds 知识库ID列表
      * @param question 用户问题

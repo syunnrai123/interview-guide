@@ -5,12 +5,18 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "interview_schedule")
+@Table(name = "interview_schedule", indexes = {
+    @Index(name = "idx_interview_schedule_user_time", columnList = "user_id,interviewTime")
+})
 @Data
 public class InterviewScheduleEntity {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+
+    // 所属用户（按登录账号隔离面试日程）
+    @Column(name = "user_id", nullable = false, updatable = false)
+    private Long userId;
 
     @Column(name = "company_name", nullable = false)
     private String companyName;

@@ -33,22 +33,32 @@ class RagSourcePersistenceTest {
     var messages = mock(RagChatMessageRepository.class);
     var kbMapper = mock(KnowledgeBaseMapper.class);
     var service = spy(new RagChatSessionService(sessions, messages, mock(KnowledgeBaseRepository.class),
-        mock(KnowledgeBaseQueryService.class), Mappers.getMapper(RagChatMapper.class), kbMapper,
+        mock(KnowledgeBaseListService.class), mock(KnowledgeBaseQueryService.class),
+        Mappers.getMapper(RagChatMapper.class), kbMapper,
         new KnowledgeBaseQueryProperties()));
     var session = new RagChatSessionEntity();
     session.setId(1L);
+    session.setUserId(1L);
     var message = new RagChatMessageEntity();
     message.setId(2L);
     message.setType(RagChatMessageEntity.MessageType.ASSISTANT);
     when(messages.findById(2L)).thenReturn(Optional.of(message));
-    when(sessions.findByIdWithKnowledgeBases(1L)).thenReturn(Optional.of(session));
+    when(sessions.findByIdAndUserIdWithKnowledgeBases(1L, 1L)).thenReturn(Optional.of(session));
     when(messages.findBySessionIdOrderByMessageOrderAsc(1L)).thenReturn(List.of(message));
     when(kbMapper.toListItemDTOList(List.of())).thenReturn(List.of());
     String footer = RagSources.footer(List.of(new Document("正文", Map.of("source_name", "手册", "kb_id", "9"))));
-    doReturn(2L).when(service).prepareStreamMessage(1L, "问题");
-    doReturn(Flux.just("回答", footer)).when(service).getStreamAnswer(1L, "问题");
+    doReturn(2L).when(service).prepareStreamMessage(1L, 1L, "问题");
+    doReturn(Flux.just("回答", footer)).when(service).getStreamAnswer(1L, 1L, "问题");
 
-    var events = new RagChatController(service).sendMessageStream(1L, new SendMessageRequest("问题"))
+    var principalAccount = new interview.guide.modules.auth.model.UserAccountEntity();
+    principalAccount.setId(1L);
+    principalAccount.setUsername("tester");
+    principalAccount.setRole(interview.guide.modules.auth.model.AccountRole.USER);
+    principalAccount.setEnabled(true);
+    principalAccount.setSessionVersion(0L);
+    var events = new RagChatController(service).sendMessageStream(
+        new interview.guide.modules.auth.model.AccountPrincipal(principalAccount),
+        1L, new SendMessageRequest("问题"))
         .collectList().block();
 
     verify(messages).save(message);
@@ -56,6 +66,6 @@ class RagSourcePersistenceTest {
     assertThat(message.getContent()).isEqualTo("回答" + footer);
     assertThat(events).hasSize(2);
     assertThat(events.getLast().data()).isEqualTo(footer.replace("\n", "\\n"));
-    assertThat(service.getSessionDetail(1L).messages().getFirst().content()).isEqualTo("回答" + footer);
+    assertThat(service.getSessionDetail(1L, 1L).messages().getFirst().content()).isEqualTo("回答" + footer);
   }
 }

@@ -17,7 +17,8 @@ import java.util.Set;
  */
 @Entity
 @Table(name = "rag_chat_sessions", indexes = {
-    @Index(name = "idx_rag_session_updated", columnList = "updatedAt")
+    @Index(name = "idx_rag_session_updated", columnList = "updatedAt"),
+    @Index(name = "idx_rag_sessions_user_updated", columnList = "user_id,updatedAt")
 })
 @Getter
 @Setter
@@ -27,6 +28,12 @@ public class RagChatSessionEntity {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+
+    /**
+     * 所属用户（按登录账号隔离 RAG 对话会话）
+     */
+    @Column(name = "user_id", nullable = false, updatable = false)
+    private Long userId;
 
     /**
      * 会话标题（可自动生成或用户自定义）

@@ -2,6 +2,9 @@ package interview.guide.modules.voiceinterview.controller;
 
 import interview.guide.common.model.AsyncTaskStatus;
 import interview.guide.common.result.Result;
+import interview.guide.modules.auth.model.AccountPrincipal;
+import interview.guide.modules.auth.model.AccountRole;
+import interview.guide.modules.auth.model.UserAccountEntity;
 import interview.guide.modules.resume.service.ResumePersistenceService;
 import interview.guide.modules.voiceinterview.dto.VoiceEvaluationStatusDTO;
 import interview.guide.modules.voiceinterview.listener.VoiceEvaluateStreamProducer;
@@ -41,6 +44,16 @@ class VoiceInterviewControllerEvaluationTest {
     @InjectMocks
     private VoiceInterviewController controller;
 
+    private AccountPrincipal principal() {
+        UserAccountEntity account = new UserAccountEntity();
+        account.setId(1L);
+        account.setUsername("tester");
+        account.setRole(AccountRole.USER);
+        account.setEnabled(true);
+        account.setSessionVersion(0L);
+        return new AccountPrincipal(account);
+    }
+
     @Test
     @DisplayName("查询评估状态时应返回状态更新时间")
     void shouldExposeEvaluationStatusUpdatedAt() throws ReflectiveOperationException {
@@ -50,9 +63,9 @@ class VoiceInterviewControllerEvaluationTest {
             .evaluateStatus(AsyncTaskStatus.PENDING)
             .updatedAt(updatedAt)
             .build();
-        when(voiceInterviewService.getSession(1L)).thenReturn(session);
+        when(voiceInterviewService.requireOwnedSession(1L, 1L)).thenReturn(session);
 
-        Result<VoiceEvaluationStatusDTO> result = controller.getEvaluation(1L);
+        Result<VoiceEvaluationStatusDTO> result = controller.getEvaluation(principal(), 1L);
 
         Field field = VoiceEvaluationStatusDTO.class.getDeclaredField("evaluateStatusUpdatedAt");
         field.setAccessible(true);
@@ -66,9 +79,9 @@ class VoiceInterviewControllerEvaluationTest {
             .id(2L)
             .evaluateStatus(AsyncTaskStatus.PENDING)
             .build();
-        when(voiceInterviewService.getSession(2L)).thenReturn(session);
+        when(voiceInterviewService.requireOwnedSession(1L, 2L)).thenReturn(session);
 
-        Result<VoiceEvaluationStatusDTO> result = controller.generateEvaluation(2L);
+        Result<VoiceEvaluationStatusDTO> result = controller.generateEvaluation(principal(), 2L);
 
         assertThat(result.getData().getEvaluateStatus()).isEqualTo(AsyncTaskStatus.PENDING.name());
         verify(voiceInterviewService).triggerEvaluation(2L);

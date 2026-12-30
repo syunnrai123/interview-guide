@@ -13,7 +13,6 @@ import interview.guide.modules.knowledgebase.model.KnowledgeBaseQuestionEntity;
 import interview.guide.modules.knowledgebase.model.KnowledgeBaseQuestionFollowUpDTO;
 import interview.guide.modules.knowledgebase.model.KnowledgeBaseQuestionStatus;
 import interview.guide.modules.knowledgebase.repository.KnowledgeBaseQuestionRepository;
-import interview.guide.modules.knowledgebase.repository.KnowledgeBaseRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -23,7 +22,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
-import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -37,7 +35,7 @@ import static org.mockito.Mockito.when;
 class KnowledgeBaseInterviewServiceTest {
 
   @Mock
-  private KnowledgeBaseRepository knowledgeBaseRepository;
+  private KnowledgeBaseListService listService;
 
   @Mock
   private KnowledgeBaseQuestionRepository questionRepository;
@@ -51,14 +49,14 @@ class KnowledgeBaseInterviewServiceTest {
   @DisplayName("启用题目不足时拒绝创建知识库面试")
   void shouldRejectWhenActiveQuestionsAreInsufficient() {
     KnowledgeBaseInterviewService service = newService();
-    when(knowledgeBaseRepository.findById(1L)).thenReturn(Optional.of(new KnowledgeBaseEntity()));
+    when(listService.requireOwnedKnowledgeBase(1L, 1L)).thenReturn(new KnowledgeBaseEntity());
     when(questionRepository.findByKnowledgeBase_IdAndDifficultyAndStatusOrderByUpdatedAtDesc(
         1L, "mid", KnowledgeBaseQuestionStatus.ACTIVE)).thenReturn(List.of());
 
     CreateKnowledgeBaseInterviewRequest request =
         new CreateKnowledgeBaseInterviewRequest(1L, null, "mid", 1, 0, "");
 
-    assertThatThrownBy(() -> service.createSession(request))
+    assertThatThrownBy(() -> service.createSession(request, 1L))
         .isInstanceOfSatisfying(BusinessException.class, exception -> {
           assertThat(exception.getCode()).isEqualTo(ErrorCode.INTERVIEW_QUESTION_INSUFFICIENT.getCode());
           assertThat(exception.getMessage()).contains("需要 1 道主问题", "只有 0 道");
@@ -73,20 +71,20 @@ class KnowledgeBaseInterviewServiceTest {
     KnowledgeBaseQuestionEntity question = questionWithFollowUp();
     InterviewSessionDTO expected =
         new InterviewSessionDTO("session1", "", 2, 0, List.of(), SessionStatus.CREATED, 1L, null);
-    when(knowledgeBaseRepository.findById(1L)).thenReturn(Optional.of(new KnowledgeBaseEntity()));
+    when(listService.requireOwnedKnowledgeBase(1L, 1L)).thenReturn(new KnowledgeBaseEntity());
     when(questionRepository.findByKnowledgeBase_IdAndDifficultyAndStatusOrderByUpdatedAtDesc(
         1L, "mid", KnowledgeBaseQuestionStatus.ACTIVE)).thenReturn(List.of(question));
     when(interviewSessionService.createSessionFromQuestions(
-        any(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L), eq(null)))
+        any(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L), eq(null), eq(1L)))
         .thenReturn(expected);
 
     InterviewSessionDTO actual = service.createSession(
-        new CreateKnowledgeBaseInterviewRequest(1L, null, "mid", 1, 1, ""));
+        new CreateKnowledgeBaseInterviewRequest(1L, null, "mid", 1, 1, ""), 1L);
 
     ArgumentCaptor<List<InterviewQuestionDTO>> captor = ArgumentCaptor.forClass(List.class);
     verify(interviewSessionService).createSessionFromQuestions(
         captor.capture(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L),
-        eq(null));
+        eq(null), eq(1L));
     assertThat(actual).isSameAs(expected);
     assertThat(captor.getValue()).hasSize(2);
     assertThat(captor.getValue().get(0).isFollowUp()).isFalse();
@@ -100,15 +98,15 @@ class KnowledgeBaseInterviewServiceTest {
   void shouldFilterByCategoryWhenCategoryProvided() throws Exception {
     KnowledgeBaseInterviewService service = newService();
     KnowledgeBaseQuestionEntity question = questionWithFollowUp();
-    when(knowledgeBaseRepository.findById(1L)).thenReturn(Optional.of(new KnowledgeBaseEntity()));
+    when(listService.requireOwnedKnowledgeBase(1L, 1L)).thenReturn(new KnowledgeBaseEntity());
     when(questionRepository.findByKnowledgeBase_IdAndDifficultyAndCategoryAndStatusOrderByUpdatedAtDesc(
         1L, "mid", "Redis", KnowledgeBaseQuestionStatus.ACTIVE)).thenReturn(List.of(question));
     when(interviewSessionService.createSessionFromQuestions(
-        any(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L), eq("Redis")))
+        any(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L), eq("Redis"), eq(1L)))
         .thenReturn(new InterviewSessionDTO("s", "", 1, 0, List.of(), SessionStatus.CREATED, 1L, "Redis"));
 
     service.createSession(
-        new CreateKnowledgeBaseInterviewRequest(1L, "Redis", "mid", 1, 0, ""));
+        new CreateKnowledgeBaseInterviewRequest(1L, "Redis", "mid", 1, 0, ""), 1L);
 
     // 验证走的是按 category 过滤的查询方法，而不是全量方法
     verify(questionRepository).findByKnowledgeBase_IdAndDifficultyAndCategoryAndStatusOrderByUpdatedAtDesc(
@@ -121,18 +119,18 @@ class KnowledgeBaseInterviewServiceTest {
   void shouldPassNormalizedCategoryToSession() throws Exception {
     KnowledgeBaseInterviewService service = newService();
     KnowledgeBaseQuestionEntity question = questionWithFollowUp();
-    when(knowledgeBaseRepository.findById(1L)).thenReturn(Optional.of(new KnowledgeBaseEntity()));
+    when(listService.requireOwnedKnowledgeBase(1L, 1L)).thenReturn(new KnowledgeBaseEntity());
     when(questionRepository.findByKnowledgeBase_IdAndDifficultyAndCategoryAndStatusOrderByUpdatedAtDesc(
         1L, "mid", "MySQL", KnowledgeBaseQuestionStatus.ACTIVE)).thenReturn(List.of(question));
     when(interviewSessionService.createSessionFromQuestions(
-        any(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L), eq("MySQL")))
+        any(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L), eq("MySQL"), eq(1L)))
         .thenReturn(new InterviewSessionDTO("s", "", 1, 0, List.of(), SessionStatus.CREATED, 1L, "MySQL"));
 
     InterviewSessionDTO actual = service.createSession(
-        new CreateKnowledgeBaseInterviewRequest(1L, "  MySQL  ", "mid", 1, 0, ""));
+        new CreateKnowledgeBaseInterviewRequest(1L, "  MySQL  ", "mid", 1, 0, ""), 1L);
 
     verify(interviewSessionService).createSessionFromQuestions(
-        any(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L), eq("MySQL"));
+        any(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L), eq("MySQL"), eq(1L));
     assertThat(actual.interviewCategory()).isEqualTo("MySQL");
   }
 
@@ -142,20 +140,20 @@ class KnowledgeBaseInterviewServiceTest {
   void shouldPickFollowUpsRandomlyWhenPoolLargerThanCount() throws Exception {
     KnowledgeBaseInterviewService service = newService();
     KnowledgeBaseQuestionEntity question = questionWithThreeFollowUps();
-    when(knowledgeBaseRepository.findById(1L)).thenReturn(Optional.of(new KnowledgeBaseEntity()));
+    when(listService.requireOwnedKnowledgeBase(1L, 1L)).thenReturn(new KnowledgeBaseEntity());
     when(questionRepository.findByKnowledgeBase_IdAndDifficultyAndStatusOrderByUpdatedAtDesc(
         1L, "mid", KnowledgeBaseQuestionStatus.ACTIVE)).thenReturn(List.of(question));
     when(interviewSessionService.createSessionFromQuestions(
-        any(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L), eq(null)))
+        any(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L), eq(null), eq(1L)))
         .thenReturn(new InterviewSessionDTO("s", "", 3, 0, List.of(), SessionStatus.CREATED, 1L, null));
 
     service.createSession(
-        new CreateKnowledgeBaseInterviewRequest(1L, null, "mid", 1, 2, ""));
+        new CreateKnowledgeBaseInterviewRequest(1L, null, "mid", 1, 2, ""), 1L);
 
     ArgumentCaptor<List<InterviewQuestionDTO>> captor = ArgumentCaptor.forClass(List.class);
     verify(interviewSessionService).createSessionFromQuestions(
         captor.capture(), eq(""), eq(KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID), eq("mid"), eq(1L),
-        eq(null));
+        eq(null), eq(1L));
 
     List<InterviewQuestionDTO> built = captor.getValue();
     assertThat(built).hasSize(3);
@@ -172,19 +170,19 @@ class KnowledgeBaseInterviewServiceTest {
   void shouldRejectWhenFollowUpPoolIsSmallerThanRequestedCount() throws Exception {
     KnowledgeBaseInterviewService service = newService();
     KnowledgeBaseQuestionEntity question = questionWithFollowUp();
-    when(knowledgeBaseRepository.findById(1L)).thenReturn(Optional.of(new KnowledgeBaseEntity()));
+    when(listService.requireOwnedKnowledgeBase(1L, 1L)).thenReturn(new KnowledgeBaseEntity());
     when(questionRepository.findByKnowledgeBase_IdAndDifficultyAndStatusOrderByUpdatedAtDesc(
         1L, "mid", KnowledgeBaseQuestionStatus.ACTIVE)).thenReturn(List.of(question));
 
     assertThatThrownBy(() -> service.createSession(
-        new CreateKnowledgeBaseInterviewRequest(1L, null, "mid", 1, 3, "")))
+        new CreateKnowledgeBaseInterviewRequest(1L, null, "mid", 1, 3, ""), 1L))
         .isInstanceOfSatisfying(BusinessException.class, exception -> {
           assertThat(exception.getCode()).isEqualTo(ErrorCode.INTERVIEW_QUESTION_INSUFFICIENT.getCode());
           assertThat(exception.getMessage()).contains("每题至少 3 个追问");
         });
 
     verify(interviewSessionService, never()).createSessionFromQuestions(
-        any(), any(), any(), any(), any(), any());
+        any(), any(), any(), any(), any(), any(), any());
   }
 
   @Test
@@ -202,13 +200,13 @@ class KnowledgeBaseInterviewServiceTest {
         new KnowledgeBaseQuestionFollowUpDTO("追问2", "答", List.of("要点"), "规则"),
         new KnowledgeBaseQuestionFollowUpDTO("追问3", "答", List.of("要点"), "规则")
     ));
-    when(knowledgeBaseRepository.findById(1L)).thenReturn(Optional.of(new KnowledgeBaseEntity()));
+    when(listService.requireOwnedKnowledgeBase(1L, 1L)).thenReturn(new KnowledgeBaseEntity());
     when(questionRepository.findByKnowledgeBase_IdAndDifficultyAndStatusOrderByUpdatedAtDesc(
         1L, "mid", KnowledgeBaseQuestionStatus.ACTIVE))
         .thenReturn(List.of(noFollowUp, oneFollowUp, threeFollowUps));
 
     KnowledgeBaseInterviewCapacityResponse response =
-        service.getCapacity(1L, null, "mid", 2);
+        service.getCapacity(1L, 1L, null, "mid", 2);
 
     assertThat(response.followUpOptions())
         .extracting(
@@ -244,12 +242,12 @@ class KnowledgeBaseInterviewServiceTest {
     KnowledgeBaseQuestionEntity mysql = questionWithFollowUps("MySQL", List.of(
         new KnowledgeBaseQuestionFollowUpDTO("追问1", "答", List.of("要点"), "规则")
     ));
-    when(knowledgeBaseRepository.findById(1L)).thenReturn(Optional.of(new KnowledgeBaseEntity()));
+    when(listService.requireOwnedKnowledgeBase(1L, 1L)).thenReturn(new KnowledgeBaseEntity());
     when(questionRepository.findByKnowledgeBase_IdAndDifficultyAndStatusOrderByUpdatedAtDesc(
         1L, "mid", KnowledgeBaseQuestionStatus.ACTIVE)).thenReturn(List.of(redis, mysql));
 
     KnowledgeBaseInterviewCapacityResponse response =
-        service.getCapacity(1L, " Redis ", "mid", 1);
+        service.getCapacity(1L, 1L, " Redis ", "mid", 1);
 
     assertThat(response.category()).isEqualTo("Redis");
     assertThat(response.followUpOptions())
@@ -264,8 +262,8 @@ class KnowledgeBaseInterviewServiceTest {
 
   private KnowledgeBaseInterviewService newService() {
     return new KnowledgeBaseInterviewService(
-        knowledgeBaseRepository,
         questionRepository,
+        listService,
         interviewSessionService,
         objectMapper
     );

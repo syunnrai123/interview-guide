@@ -73,6 +73,8 @@ class QuestionGenerationAsyncTest {
   @Mock
   private KnowledgeBaseRepository knowledgeBaseRepository;
   @Mock
+  private KnowledgeBaseListService listService;
+  @Mock
   private KnowledgeBaseQuestionRepository questionRepository;
   @Mock
   private KnowledgeBaseVectorService vectorService;
@@ -103,7 +105,7 @@ class QuestionGenerationAsyncTest {
     );
 
     questionService = new KnowledgeBaseQuestionService(
-        knowledgeBaseRepository,
+        listService,
         questionRepository,
         objectMapper,
         questionGenStreamProducer,
@@ -168,7 +170,7 @@ class QuestionGenerationAsyncTest {
       when(questionGenStreamProducer.sendGenerateTask(eq(1L), anyString())).thenReturn(true);
 
       QuestionGenStatusResponse response = questionService.submitGenerationTask(
-          1L, new GenerateKnowledgeBaseQuestionsRequest("mid", 5, 2, 3, null));
+          1L, 1L, new GenerateKnowledgeBaseQuestionsRequest("mid", 5, 2, 3, null));
 
       assertThat(response.questionGenStatus()).isEqualTo(QuestionGenStatus.QUEUED);
       assertThat(response.questionGenTaskId()).isNotNull();
@@ -184,7 +186,7 @@ class QuestionGenerationAsyncTest {
       when(knowledgeBaseRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(kb));
 
       assertThatThrownBy(() -> questionService.submitGenerationTask(
-          1L, new GenerateKnowledgeBaseQuestionsRequest("mid", 5, 2, 3, null)))
+          1L, 1L, new GenerateKnowledgeBaseQuestionsRequest("mid", 5, 2, 3, null)))
           .isInstanceOf(BusinessException.class)
           .hasMessageContaining("正在生成中");
 
@@ -198,7 +200,7 @@ class QuestionGenerationAsyncTest {
       when(knowledgeBaseRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(kb));
 
       assertThatThrownBy(() -> questionService.submitGenerationTask(
-          1L, new GenerateKnowledgeBaseQuestionsRequest("mid", 5, 2, 3, null)))
+          1L, 1L, new GenerateKnowledgeBaseQuestionsRequest("mid", 5, 2, 3, null)))
           .isInstanceOf(BusinessException.class)
           .hasMessageContaining("正在生成中");
 
@@ -215,7 +217,7 @@ class QuestionGenerationAsyncTest {
       when(questionGenStreamProducer.sendGenerateTask(eq(1L), anyString())).thenReturn(true);
 
       QuestionGenStatusResponse response = questionService.submitGenerationTask(
-          1L, new GenerateKnowledgeBaseQuestionsRequest("mid", 5, 2, 3, null));
+          1L, 1L, new GenerateKnowledgeBaseQuestionsRequest("mid", 5, 2, 3, null));
 
       assertThat(response.questionGenStatus()).isEqualTo(QuestionGenStatus.QUEUED);
       assertThat(kb.getQuestionGenError()).isNull();

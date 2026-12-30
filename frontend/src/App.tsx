@@ -311,29 +311,8 @@ function App() {
     );
   }
 
-  if (authConfig.authEnabled && session && !session.admin) {
-    return (
-      <BrowserRouter>
-        <Suspense fallback={<Loading />}>
-          <Routes>
-            <Route path="/" element={<Layout authEnabled session={session} onLogout={handleLogout} />}>
-              <Route index element={<Navigate to="/history" replace />} />
-              <Route path="upload" element={<UploadPageWrapper />} />
-              <Route path="history" element={<HistoryListWrapper canInterview={false} />} />
-              <Route path="history/:resumeId" element={<ResumeDetailWrapper canInterview={false} />} />
-              <Route
-                path="settings"
-                element={<SettingsPage authEnabled session={session} />}
-              />
-              <Route path="*" element={<Navigate to="/history" replace />} />
-            </Route>
-            <Route path={ROUTES.login} element={<Navigate to="/history" replace />} />
-          </Routes>
-        </Suspense>
-      </BrowserRouter>
-    );
-  }
-
+  // 多账号模式：普通用户与管理员使用相同的业务路由，数据隔离由后端按登录账号保证；
+  // 仅账号管理与 LLM 全局配置写操作在页面内部按角色降级为只读或隐藏。
   return (
     <BrowserRouter>
       <Suspense fallback={<Loading />}>

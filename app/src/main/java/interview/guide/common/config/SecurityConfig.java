@@ -130,7 +130,18 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.POST, "/api/auth/logout").authenticated()
             .requestMatchers("/api/auth/users", "/api/auth/users/**").hasRole("ADMIN")
             .requestMatchers("/api/resumes", "/api/resumes/**").authenticated()
-            // 尚未完成数据隔离的业务接口暂仅管理员可访问，随后续 PR 逐模块开放。
+            // LLM 全局配置：读操作对登录用户只读开放，写操作仅管理员维护
+            .requestMatchers(HttpMethod.GET, "/api/llm-provider", "/api/llm-provider/**")
+            .authenticated()
+            .requestMatchers("/api/llm-provider", "/api/llm-provider/**").hasRole("ADMIN")
+            // 已完成按用户隔离的业务模块，对登录用户开放
+            .requestMatchers("/api/interview/**").authenticated()
+            .requestMatchers("/api/knowledgebase/**").authenticated()
+            .requestMatchers("/api/knowledgebase-interviews/**").authenticated()
+            .requestMatchers("/api/rag-chat/**").authenticated()
+            .requestMatchers("/api/interview-schedule/**").authenticated()
+            .requestMatchers("/api/voice-interview/**").authenticated()
+            // 尚未完成数据隔离的其他接口兜底仅管理员可访问
             .anyRequest().hasRole("ADMIN"))
         .exceptionHandling(errors -> errors
             .authenticationEntryPoint((request, response, error) ->

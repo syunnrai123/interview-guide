@@ -58,7 +58,6 @@ public class VoiceInterviewService {
 
     private static final String SESSION_CACHE_KEY_PREFIX = "voice:interview:session:";
     private static final int CACHE_TTL_HOURS = 1;
-    private static final String DEFAULT_USER_ID = "default";
     private static final Duration PENDING_EVALUATION_REQUEUE_DELAY = Duration.ofMinutes(3);
     private static final Duration PROCESSING_EVALUATION_TIMEOUT = Duration.ofMinutes(30);
 
@@ -70,14 +69,14 @@ public class VoiceInterviewService {
      * @return SessionResponseDTO with session details and WebSocket URL
      */
     @Transactional
-    public SessionResponseDTO createSession(CreateSessionRequest request) {
+    public SessionResponseDTO createSession(CreateSessionRequest request, Long userId) {
         String effectiveSkillId = request.getSkillId() != null ? request.getSkillId() : InterviewDefaults.SKILL_ID;
         String effectiveLlmProvider = (request.getLlmProvider() != null && !request.getLlmProvider().isBlank())
             ? request.getLlmProvider()
             : null;
 
         VoiceInterviewSessionEntity session = VoiceInterviewSessionEntity.builder()
-                .userId(DEFAULT_USER_ID)
+                .userId(String.valueOf(userId))
                 .roleType(effectiveSkillId)
                 .skillId(effectiveSkillId)
                 .difficulty(request.getDifficulty() != null ? request.getDifficulty() : InterviewDefaults.DIFFICULTY)
@@ -447,15 +446,13 @@ public class VoiceInterviewService {
 
     /**
      * Get all sessions for a user
-     * 获取用户所有会话
+     * 获取指定用户（当前登录用户）的所有会话
      *
-     * @param userId User ID (optional, defaults to DEFAULT_USER_ID)
+     * @param userId 当前登录用户ID（字符串形式）
      * @param status Filter by status (optional)
      * @return List of session metadata
      */
     public List<SessionMetaDTO> getAllSessions(String userId, String status) {
-        userId = userId != null ? userId : DEFAULT_USER_ID;
-
         List<VoiceInterviewSessionEntity> sessions;
         if (status != null && !status.isEmpty()) {
             VoiceInterviewSessionStatus statusEnum =
@@ -479,6 +476,18 @@ public class VoiceInterviewService {
                 .evaluateError(session.getEvaluateError())
                 .build())
             .collect(Collectors.toList());
+    }
+
+    /**
+     * 校验语音面试会话归属当前用户，不存在或越权时按不存在处理。
+     * 用户请求链路在操作会话前必须调用。
+     */
+    public VoiceInterviewSessionEntity requireOwnedSession(Long userId, Long sessionId) {
+        VoiceInterviewSessionEntity session = getSession(sessionId);
+        if (session == null || !String.valueOf(userId).equals(session.getUserId())) {
+            throw new BusinessException(ErrorCode.VOICE_SESSION_NOT_FOUND, "会话不存在: " + sessionId);
+        }
+        return session;
     }
 
     /**

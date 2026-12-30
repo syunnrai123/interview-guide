@@ -60,6 +60,8 @@ class KnowledgeBaseUploadConcurrencyTest {
   @Mock
   private KnowledgeBasePersistenceService persistenceService;
   @Mock
+  private KnowledgeBaseListService listService;
+  @Mock
   private FileStorageService storageService;
   @Mock
   private KnowledgeBaseRepository repository;
@@ -103,16 +105,16 @@ class KnowledgeBaseUploadConcurrencyTest {
 
     try {
       for (int index = 0; index < 4; index++) {
-        uploads.add(executor.submit(() -> service.uploadKnowledgeBase(file, null, null)));
+        uploads.add(executor.submit(() -> service.uploadKnowledgeBase(1L, file, null, null)));
       }
       assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
 
-      assertThatThrownBy(() -> service.uploadKnowledgeBase(file, null, null))
+      assertThatThrownBy(() -> service.uploadKnowledgeBase(1L, file, null, null))
           .isInstanceOfSatisfying(BusinessException.class, exception -> {
             assertThat(exception.getCode()).isEqualTo(ErrorCode.RATE_LIMIT_EXCEEDED.getCode());
             assertThat(exception.getMessage()).contains("上传繁忙", "重试");
           });
-      assertThatThrownBy(() -> service.uploadKnowledgeBase(file, null, null))
+      assertThatThrownBy(() -> service.uploadKnowledgeBase(1L, file, null, null))
           .isInstanceOf(BusinessException.class);
 
       assertThat(validationCalls).hasValue(4);
@@ -120,7 +122,7 @@ class KnowledgeBaseUploadConcurrencyTest {
       for (Future<Map<String, Object>> upload : uploads) {
         assertThat(upload.get(5, TimeUnit.SECONDS)).containsEntry("duplicate", true);
       }
-      assertThat(service.uploadKnowledgeBase(file, null, null)).containsEntry("duplicate", true);
+      assertThat(service.uploadKnowledgeBase(1L, file, null, null)).containsEntry("duplicate", true);
       verify(storageService, never()).uploadKnowledgeBase(any());
       verify(producer, never()).sendVectorizeTask(anyLong());
     } finally {
@@ -139,9 +141,9 @@ class KnowledgeBaseUploadConcurrencyTest {
         .validateFile(any(), anyLong(), eq("知识库"));
     stubDuplicateUpload();
 
-    assertThatThrownBy(() -> service.uploadKnowledgeBase(file, null, null)).isSameAs(failure);
+    assertThatThrownBy(() -> service.uploadKnowledgeBase(1L, file, null, null)).isSameAs(failure);
 
-    assertThat(service.uploadKnowledgeBase(file, null, null)).containsEntry("duplicate", true);
+    assertThat(service.uploadKnowledgeBase(1L, file, null, null)).containsEntry("duplicate", true);
   }
 
   @Test
@@ -153,9 +155,9 @@ class KnowledgeBaseUploadConcurrencyTest {
     when(persistenceService.handleDuplicateKnowledgeBase(existing.getId()))
         .thenThrow(failure).thenReturn(Map.of("duplicate", true));
 
-    assertThatThrownBy(() -> service.uploadKnowledgeBase(file, null, null)).isSameAs(failure);
+    assertThatThrownBy(() -> service.uploadKnowledgeBase(1L, file, null, null)).isSameAs(failure);
 
-    assertThat(service.uploadKnowledgeBase(file, null, null)).containsEntry("duplicate", true);
+    assertThat(service.uploadKnowledgeBase(1L, file, null, null)).containsEntry("duplicate", true);
   }
 
   @ParameterizedTest
@@ -164,7 +166,7 @@ class KnowledgeBaseUploadConcurrencyTest {
   void shouldReleasePermitAfterStorageOrDatabaseFailure(boolean storageFails) {
     service = createService(1);
     KnowledgeBaseEntity existing = stubDuplicateUpload();
-    when(repository.findByFileHash("existing-hash"))
+    when(repository.findByUserIdAndFileHash(1L, "existing-hash"))
         .thenReturn(Optional.empty()).thenReturn(Optional.of(existing));
     BusinessException failure = new BusinessException(
         storageFails ? ErrorCode.STORAGE_UPLOAD_FAILED : ErrorCode.INTERNAL_ERROR, "上传依赖失败");
@@ -173,13 +175,13 @@ class KnowledgeBaseUploadConcurrencyTest {
     } else {
       when(storageService.uploadKnowledgeBase(file)).thenReturn("kb/orphan");
       when(storageService.getFileUrl("kb/orphan")).thenReturn("http://storage/kb/orphan");
-      when(persistenceService.saveKnowledgeBase(any(), any(), any(), anyString(), anyString(),
+      when(persistenceService.saveKnowledgeBase(any(), any(), any(), any(), anyString(), anyString(),
           anyString())).thenThrow(failure);
     }
 
-    assertThatThrownBy(() -> service.uploadKnowledgeBase(file, null, null)).isSameAs(failure);
+    assertThatThrownBy(() -> service.uploadKnowledgeBase(1L, file, null, null)).isSameAs(failure);
 
-    assertThat(service.uploadKnowledgeBase(file, null, null)).containsEntry("duplicate", true);
+    assertThat(service.uploadKnowledgeBase(1L, file, null, null)).containsEntry("duplicate", true);
     if (!storageFails) {
       verify(storageService).deleteKnowledgeBase("kb/orphan");
     }
@@ -206,7 +208,7 @@ class KnowledgeBaseUploadConcurrencyTest {
     try {
       Future<?> upload = executor.submit(() -> {
         try {
-          service.uploadKnowledgeBase(file, null, null);
+          service.uploadKnowledgeBase(1L, file, null, null);
         } finally {
           exited.countDown();
         }
@@ -216,7 +218,7 @@ class KnowledgeBaseUploadConcurrencyTest {
       assertThat(upload.cancel(true)).isTrue();
       assertThat(exited.await(5, TimeUnit.SECONDS)).isTrue();
 
-      assertThat(service.uploadKnowledgeBase(file, null, null)).containsEntry("duplicate", true);
+      assertThat(service.uploadKnowledgeBase(1L, file, null, null)).containsEntry("duplicate", true);
     } finally {
       executor.shutdownNow();
       assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
@@ -238,17 +240,32 @@ class KnowledgeBaseUploadConcurrencyTest {
       return null;
     }).when(validationService).validateFile(any(), anyLong(), eq("知识库"));
     stubDuplicateUpload();
+    var principalAccount = new interview.guide.modules.auth.model.UserAccountEntity();
+    principalAccount.setId(1L);
+    principalAccount.setUsername("tester");
+    principalAccount.setRole(interview.guide.modules.auth.model.AccountRole.USER);
+    principalAccount.setEnabled(true);
+    principalAccount.setSessionVersion(0L);
+    var auth = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+        new interview.guide.modules.auth.model.AccountPrincipal(principalAccount), null);
     MockMvc api = MockMvcBuilders.standaloneSetup(new KnowledgeBaseController(service,
             mock(KnowledgeBaseQueryService.class), mock(KnowledgeBaseListService.class),
             mock(KnowledgeBaseDeleteService.class)))
+        .setCustomArgumentResolvers(
+            new org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver())
         .setControllerAdvice(new GlobalExceptionHandler()).build();
     ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
         new ArrayBlockingQueue<>(1));
     try {
-      Future<?> upload = executor.submit(() -> service.uploadKnowledgeBase(file, null, null));
+      Future<?> upload = executor.submit(() -> service.uploadKnowledgeBase(1L, file, null, null));
       assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
 
-      api.perform(multipart("/api/knowledgebase/upload").file((MockMultipartFile) file))
+      api.perform(multipart("/api/knowledgebase/upload").file((MockMultipartFile) file)
+          .with(request -> {
+            org.springframework.security.core.context.SecurityContextHolder.getContext()
+                .setAuthentication(auth);
+            return request;
+          }))
           .andExpect(status().isOk())
           .andExpect(jsonPath("$.code").value(8001))
           .andExpect(jsonPath("$.message").value("知识库上传繁忙，请稍后重试"));
@@ -266,17 +283,18 @@ class KnowledgeBaseUploadConcurrencyTest {
   private KnowledgeBaseUploadService createService(int maximum) {
     KnowledgeBaseUploadProperties properties = new KnowledgeBaseUploadProperties();
     properties.setMaxConcurrent(maximum);
-    return new KnowledgeBaseUploadService(parseService, persistenceService, storageService,
-        repository, validationService, hashService, producer,
+    return new KnowledgeBaseUploadService(parseService, persistenceService, listService,
+        storageService, repository, validationService, hashService, producer,
         new KnowledgeBaseUploadLimiter(properties));
   }
 
   private KnowledgeBaseEntity stubDuplicateUpload() {
     KnowledgeBaseEntity existing = new KnowledgeBaseEntity();
     existing.setId(42L);
+    existing.setUserId(1L);
     when(parseService.detectContentType(file)).thenReturn("application/pdf");
     when(hashService.calculateHash(file)).thenReturn("existing-hash");
-    when(repository.findByFileHash("existing-hash")).thenReturn(Optional.of(existing));
+    when(repository.findByUserIdAndFileHash(1L, "existing-hash")).thenReturn(Optional.of(existing));
     when(persistenceService.handleDuplicateKnowledgeBase(existing.getId()))
         .thenReturn(Map.of("duplicate", true));
     return existing;

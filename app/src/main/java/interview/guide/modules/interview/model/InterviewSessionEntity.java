@@ -15,14 +15,19 @@ import java.util.List;
 @Table(name = "interview_sessions", indexes = {
     @Index(name = "idx_interview_session_resume_created", columnList = "resume_id,created_at"),
     @Index(name = "idx_interview_session_resume_status_created", columnList = "resume_id,status,created_at"),
-    @Index(name = "idx_interview_session_skill_created", columnList = "skillId,createdAt")
+    @Index(name = "idx_interview_session_skill_created", columnList = "skillId,createdAt"),
+    @Index(name = "idx_interview_sessions_user_created", columnList = "user_id,createdAt")
 })
 public class InterviewSessionEntity {
-    
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
-    
+
+    // 所属用户（按登录账号隔离面试会话）
+    @Column(name = "user_id", nullable = false, updatable = false)
+    private Long userId;
+
     // 会话ID (UUID)
     @Column(nullable = false, unique = true, length = 36)
     private String sessionId;
@@ -133,7 +138,15 @@ public class InterviewSessionEntity {
     public Long getId() {
         return id;
     }
-    
+
+    public Long getUserId() {
+        return userId;
+    }
+
+    public void setUserId(Long userId) {
+        this.userId = userId;
+    }
+
     public void setId(Long id) {
         this.id = id;
     }

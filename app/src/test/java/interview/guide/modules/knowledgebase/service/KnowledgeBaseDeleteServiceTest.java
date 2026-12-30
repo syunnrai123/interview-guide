@@ -3,6 +3,7 @@ package interview.guide.modules.knowledgebase.service;
 import interview.guide.common.exception.BusinessException;
 import interview.guide.common.transaction.TransactionalExecutor;
 import interview.guide.infrastructure.file.FileStorageService;
+import interview.guide.infrastructure.mapper.KnowledgeBaseMapperImpl;
 import interview.guide.modules.knowledgebase.model.KnowledgeBaseEntity;
 import interview.guide.modules.knowledgebase.model.KnowledgeBaseQuestionEntity;
 import interview.guide.modules.knowledgebase.model.KnowledgeBaseQuestionStatus;
@@ -48,7 +49,8 @@ class KnowledgeBaseDeleteServiceTest {
   @EnableTransactionManagement
   @EntityScan(basePackageClasses = KnowledgeBaseEntity.class)
   @EnableJpaRepositories(basePackageClasses = KnowledgeBaseRepository.class)
-  @Import({KnowledgeBaseDeleteService.class, TransactionalExecutor.class})
+  @Import({KnowledgeBaseDeleteService.class, KnowledgeBaseListService.class,
+      TransactionalExecutor.class, KnowledgeBaseMapperImpl.class})
   static class Config {
   }
 
@@ -79,7 +81,7 @@ class KnowledgeBaseDeleteServiceTest {
       return null;
     }).when(vectors).deleteByKnowledgeBaseId(target.getId());
 
-    service.deleteKnowledgeBase(target.getId());
+    service.deleteKnowledgeBase(1L, target.getId());
 
     assertThat(questions.findByKnowledgeBase_IdOrderByUpdatedAtDesc(target.getId())).isEmpty();
     assertThat(questions.findByKnowledgeBase_IdOrderByUpdatedAtDesc(other.getId())).hasSize(1);
@@ -105,7 +107,7 @@ class KnowledgeBaseDeleteServiceTest {
     jdbc.execute("CREATE TABLE deletion_guard (kb_id BIGINT REFERENCES knowledge_bases(id))");
     try {
       jdbc.update("INSERT INTO deletion_guard (kb_id) VALUES (?)", target.getId());
-      assertThatThrownBy(() -> service.deleteKnowledgeBase(target.getId()))
+      assertThatThrownBy(() -> service.deleteKnowledgeBase(1L, target.getId()))
           .isInstanceOf(DataIntegrityViolationException.class);
       assertThat(libraries.existsById(target.getId())).isTrue();
       assertThat(questions.findByKnowledgeBase_IdOrderByUpdatedAtDesc(target.getId())).hasSize(1);
@@ -120,13 +122,14 @@ class KnowledgeBaseDeleteServiceTest {
   @Test
   @DisplayName("知识库不存在时不会清理外部资源")
   void missingLibrarySkipsCleanup() {
-    assertThatThrownBy(() -> service.deleteKnowledgeBase(-1L))
+    assertThatThrownBy(() -> service.deleteKnowledgeBase(1L, -1L))
         .isInstanceOf(BusinessException.class).hasMessageContaining("知识库不存在");
     verifyNoInteractions(vectors, storage);
   }
 
   private KnowledgeBaseEntity library(String name) {
     var kb = new KnowledgeBaseEntity();
+    kb.setUserId(1L);
     kb.setName(name);
     kb.setFileHash(name);
     kb.setOriginalFilename(name + ".txt");
@@ -144,6 +147,7 @@ class KnowledgeBaseDeleteServiceTest {
 
   private RagChatSessionEntity session(KnowledgeBaseEntity... sources) {
     var chat = new RagChatSessionEntity();
+    chat.setUserId(1L);
     chat.setTitle("历史对话");
     chat.getKnowledgeBases().addAll(List.of(sources));
     var message = new RagChatMessageEntity();

@@ -99,7 +99,7 @@ class VoiceInterviewIntegrationTest {
     @Test
     @DisplayName("创建语音会话后按默认 Provider 从本地服务取得面试回复")
     void resolvesVoiceClientForSession() {
-        var result = voiceInterviewService.createSession(CreateSessionRequest.builder().build());
+        var result = voiceInterviewService.createSession(CreateSessionRequest.builder().build(), 1L);
         var session = sessionRepository.findById(result.getSessionId()).orElseThrow();
         assertEquals("面试开始", registry.getVoiceChatClient(session.getLlmProvider())
             .prompt("开始").call().content());
@@ -137,7 +137,7 @@ class VoiceInterviewIntegrationTest {
                 .plannedDuration(30)
                 .build();
 
-            SessionResponseDTO sessionResponse = voiceInterviewService.createSession(createRequest);
+            SessionResponseDTO sessionResponse = voiceInterviewService.createSession(createRequest, 1L);
 
             assertNotNull(sessionResponse);
             assertNotNull(sessionResponse.getSessionId());
@@ -184,7 +184,7 @@ class VoiceInterviewIntegrationTest {
                 .plannedDuration(20)
                 .build();
 
-            SessionResponseDTO sessionResponse = voiceInterviewService.createSession(request);
+            SessionResponseDTO sessionResponse = voiceInterviewService.createSession(request, 1L);
             Long sessionId = sessionResponse.getSessionId();
 
             // Initial phase should be INTRO
@@ -213,7 +213,7 @@ class VoiceInterviewIntegrationTest {
                 .plannedDuration(25)
                 .build();
 
-            SessionResponseDTO sessionResponse = voiceInterviewService.createSession(request);
+            SessionResponseDTO sessionResponse = voiceInterviewService.createSession(request, 1L);
             Long sessionId = sessionResponse.getSessionId();
 
             // Verify database persistence
@@ -240,7 +240,7 @@ class VoiceInterviewIntegrationTest {
                 .plannedDuration(45)
                 .build();
 
-            SessionResponseDTO sessionResponse = voiceInterviewService.createSession(request);
+            SessionResponseDTO sessionResponse = voiceInterviewService.createSession(request, 1L);
             Long sessionId = sessionResponse.getSessionId();
 
             VoiceInterviewSessionEntity session = sessionRepository.findById(sessionId).orElseThrow();
@@ -293,7 +293,7 @@ class VoiceInterviewIntegrationTest {
                 .skillId("ali-p8")
                 .build();
 
-            SessionResponseDTO sessionResponse = voiceInterviewService.createSession(request);
+            SessionResponseDTO sessionResponse = voiceInterviewService.createSession(request, 1L);
 
             assertNotNull(sessionResponse);
             assertNotNull(sessionResponse.getSessionId());
@@ -310,7 +310,7 @@ class VoiceInterviewIntegrationTest {
                     .plannedDuration(30)
                     .build();
 
-                SessionResponseDTO sessionResponse = voiceInterviewService.createSession(request);
+                SessionResponseDTO sessionResponse = voiceInterviewService.createSession(request, 1L);
 
                 assertNotNull(sessionResponse, "Session should be created for role: " + roleType);
                 assertEquals(roleType, sessionResponse.getRoleType());

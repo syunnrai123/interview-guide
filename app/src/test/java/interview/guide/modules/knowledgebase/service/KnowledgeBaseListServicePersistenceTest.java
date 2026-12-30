@@ -53,7 +53,7 @@ class KnowledgeBaseListServicePersistenceTest {
   @Test
   @DisplayName("空表时各项统计为0，查不到的ID以未知知识库占位")
   void emptyTableAggregatesToZero() {
-    assertThat(service.getStatistics()).isEqualTo(new KnowledgeBaseStatsDTO(0L, 0L, 0L, 0L, 0L));
+    assertThat(service.getStatistics(1L)).isEqualTo(new KnowledgeBaseStatsDTO(0L, 0L, 0L, 0L, 0L));
     assertThat(service.getKnowledgeBaseNames(List.of(1L))).containsExactly("未知知识库");
   }
 
@@ -69,7 +69,7 @@ class KnowledgeBaseListServicePersistenceTest {
     chat(List.of(done, doneWithoutAccess), MessageType.USER, MessageType.ASSISTANT);
     chat(List.of(done), MessageType.USER, MessageType.ASSISTANT, MessageType.USER);
 
-    assertThat(service.getStatistics())
+    assertThat(service.getStatistics(1L))
         .isEqualTo(new KnowledgeBaseStatsDTO(5L, 3L, 10L, 2L, 1L));
   }
 
@@ -87,6 +87,7 @@ class KnowledgeBaseListServicePersistenceTest {
 
   private KnowledgeBaseEntity library(String name, VectorStatus status, Integer accessCount) {
     var kb = new KnowledgeBaseEntity();
+    kb.setUserId(1L);
     kb.setName(name);
     kb.setFileHash(name);
     kb.setOriginalFilename(name + ".txt");
@@ -99,6 +100,7 @@ class KnowledgeBaseListServicePersistenceTest {
 
   private RagChatSessionEntity chat(List<KnowledgeBaseEntity> sources, MessageType... types) {
     var conversation = new RagChatSessionEntity();
+    conversation.setUserId(1L);
     conversation.setTitle("历史对话");
     conversation.getKnowledgeBases().addAll(sources);
     int order = 1;

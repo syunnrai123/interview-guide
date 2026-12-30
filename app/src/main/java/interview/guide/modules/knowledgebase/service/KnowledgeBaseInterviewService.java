@@ -14,7 +14,6 @@ import interview.guide.modules.knowledgebase.model.KnowledgeBaseQuestionEntity;
 import interview.guide.modules.knowledgebase.model.KnowledgeBaseQuestionFollowUpDTO;
 import interview.guide.modules.knowledgebase.model.KnowledgeBaseQuestionStatus;
 import interview.guide.modules.knowledgebase.repository.KnowledgeBaseQuestionRepository;
-import interview.guide.modules.knowledgebase.repository.KnowledgeBaseRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -44,8 +43,8 @@ public class KnowledgeBaseInterviewService {
       new TypeReference<>() {
       };
 
-  private final KnowledgeBaseRepository knowledgeBaseRepository;
   private final KnowledgeBaseQuestionRepository questionRepository;
+  private final KnowledgeBaseListService listService;
   private final InterviewSessionService interviewSessionService;
   private final ObjectMapper objectMapper;
 
@@ -54,9 +53,8 @@ public class KnowledgeBaseInterviewService {
                                 List<KnowledgeBaseQuestionFollowUpDTO> followUps) {
   }
 
-  public InterviewSessionDTO createSession(CreateKnowledgeBaseInterviewRequest request) {
-    knowledgeBaseRepository.findById(request.knowledgeBaseId())
-        .orElseThrow(() -> new BusinessException(ErrorCode.KNOWLEDGE_BASE_NOT_FOUND));
+  public InterviewSessionDTO createSession(CreateKnowledgeBaseInterviewRequest request, Long userId) {
+    listService.requireOwnedKnowledgeBase(userId, request.knowledgeBaseId());
 
     String category = trimToNull(request.category());
     String difficulty = normalizeDifficulty(request.difficulty());
@@ -93,18 +91,19 @@ public class KnowledgeBaseInterviewService {
         KnowledgeBaseQuestionEntity.DEFAULT_SKILL_ID,
         difficulty,
         request.knowledgeBaseId(),
-        category
+        category,
+        userId
     );
   }
 
   public KnowledgeBaseInterviewCapacityResponse getCapacity(
+      Long userId,
       Long knowledgeBaseId,
       String category,
       String difficulty,
       int mainQuestionCount
   ) {
-    knowledgeBaseRepository.findById(knowledgeBaseId)
-        .orElseThrow(() -> new BusinessException(ErrorCode.KNOWLEDGE_BASE_NOT_FOUND));
+    listService.requireOwnedKnowledgeBase(userId, knowledgeBaseId);
 
     String normalizedCategory = trimToNull(category);
     String normalizedDifficulty = normalizeDifficulty(difficulty);

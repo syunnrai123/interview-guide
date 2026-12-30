@@ -21,10 +21,14 @@ public class KnowledgeBaseDeleteService {
   private final KnowledgeBaseQuestionRepository questionRepository;
   private final RagChatSessionRepository sessionRepository;
   private final KnowledgeBaseVectorService vectorService;
+  private final KnowledgeBaseListService listService;
   private final FileStorageService storageService;
   private final TransactionalExecutor transactionalExecutor;
 
-  public void deleteKnowledgeBase(Long id) {
+  public void deleteKnowledgeBase(Long userId, Long id) {
+    // 校验知识库归属，越权访问时直接按不存在处理
+    listService.requireOwnedKnowledgeBase(userId, id);
+
     String storageKey = transactionalExecutor.call(() -> deleteKnowledgeBaseRecords(id));
 
     vectorService.deleteByKnowledgeBaseId(id);
@@ -34,7 +38,7 @@ public class KnowledgeBaseDeleteService {
       log.warn("知识库记录已删除，RustFS 文件清理失败: kbId={}, storageKey={}", id, storageKey, e);
     }
 
-    log.info("知识库已删除: id={}", id);
+    log.info("知识库已删除: id={}, userId={}", id, userId);
   }
 
   private String deleteKnowledgeBaseRecords(Long id) {

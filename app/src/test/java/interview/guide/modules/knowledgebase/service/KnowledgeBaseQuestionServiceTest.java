@@ -10,7 +10,6 @@ import interview.guide.modules.knowledgebase.model.KnowledgeBaseQuestionFollowUp
 import interview.guide.modules.knowledgebase.model.KnowledgeBaseQuestionStatus;
 import interview.guide.modules.knowledgebase.model.UpdateKnowledgeBaseQuestionRequest;
 import interview.guide.modules.knowledgebase.repository.KnowledgeBaseQuestionRepository;
-import interview.guide.modules.knowledgebase.repository.KnowledgeBaseRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -32,7 +31,7 @@ import static org.mockito.Mockito.when;
 class KnowledgeBaseQuestionServiceTest {
 
   @Mock
-  private KnowledgeBaseRepository knowledgeBaseRepository;
+  private KnowledgeBaseListService listService;
   @Mock
   private KnowledgeBaseQuestionRepository questionRepository;
   @Mock
@@ -46,7 +45,7 @@ class KnowledgeBaseQuestionServiceTest {
   @BeforeEach
   void setUp() {
     service = new KnowledgeBaseQuestionService(
-        knowledgeBaseRepository,
+        listService,
         questionRepository,
         objectMapper,
         questionGenStreamProducer,
@@ -67,7 +66,7 @@ class KnowledgeBaseQuestionServiceTest {
           .thenReturn(List.of(redis, jvm));
 
       List<KnowledgeBaseQuestionDTO> result =
-          service.listQuestions(1L, null, "Redis", null, null);
+          service.listQuestions(1L, 1L, null, "Redis", null, null);
 
       assertThat(result).hasSize(1);
       assertThat(result.get(0).category()).isEqualTo("Redis");
@@ -80,7 +79,7 @@ class KnowledgeBaseQuestionServiceTest {
           .thenReturn(List.of(entity("Q1", "JVM"), entity("Q2", "Redis")));
 
       List<KnowledgeBaseQuestionDTO> result =
-          service.listQuestions(1L, null, "  ", null, null);
+          service.listQuestions(1L, 1L, null, "  ", null, null);
 
       assertThat(result).hasSize(2);
     }
@@ -94,7 +93,7 @@ class KnowledgeBaseQuestionServiceTest {
           .thenReturn(List.of(question));
 
       List<KnowledgeBaseQuestionDTO> result =
-          service.listQuestions(1L, null, null, null, null);
+          service.listQuestions(1L, 1L, null, null, null, null);
 
       assertThat(result.get(0).followUps()).hasSize(1);
       assertThat(result.get(0).followUps().get(0).question()).isEqualTo("追问1");
@@ -105,18 +104,18 @@ class KnowledgeBaseQuestionServiceTest {
   @DisplayName("创建时直接启用也会校验追问；同样内容可先存为草稿")
   void validatesActiveCreationButAllowsDraft() {
     var kb = new KnowledgeBaseEntity();
-    when(knowledgeBaseRepository.findById(1L)).thenReturn(Optional.of(kb));
+    when(listService.requireOwnedKnowledgeBase(1L, 1L)).thenReturn(kb);
     for (var status : List.of(KnowledgeBaseQuestionStatus.DRAFT, KnowledgeBaseQuestionStatus.ACTIVE)) {
       var request = new CreateKnowledgeBaseQuestionRequest("mid", null, "附件", "哪天到期？",
           null, "第十四天", List.of("14 天"), "保留期限：100 分",
           List.of(new KnowledgeBaseQuestionFollowUpDTO("通知谁？")), null, status);
       if (status == KnowledgeBaseQuestionStatus.ACTIVE) {
-        assertThatThrownBy(() -> service.createQuestion(1L, request))
+        assertThatThrownBy(() -> service.createQuestion(1L, 1L, request))
             .isInstanceOf(BusinessException.class).hasMessageContaining("第 1 个追问");
       } else {
         when(questionRepository.save(any()))
             .thenAnswer(inv -> inv.getArgument(0));
-        assertThat(service.createQuestion(1L, request).status()).isEqualTo(status);
+        assertThat(service.createQuestion(1L, 1L, request).status()).isEqualTo(status);
       }
     }
   }
@@ -129,14 +128,14 @@ class KnowledgeBaseQuestionServiceTest {
     question.setReferenceAnswer("十四天");
     question.setScoringRubric("期限：10 分");
     when(questionRepository.findById(1L)).thenReturn(Optional.of(question));
-    assertThatThrownBy(() -> service.updateStatus(1L, KnowledgeBaseQuestionStatus.ACTIVE))
+    assertThatThrownBy(() -> service.updateStatus(1L, 1L, KnowledgeBaseQuestionStatus.ACTIVE))
         .isInstanceOf(BusinessException.class).hasMessageContaining("合计 100 分");
 
     question.setStatus(KnowledgeBaseQuestionStatus.ACTIVE);
     question.setScoringRubric("期限：100 分");
     var edit = new UpdateKnowledgeBaseQuestionRequest(null, null, null, null, null,
         "  ", null, null, null, null, null);
-    assertThatThrownBy(() -> service.updateQuestion(1L, edit))
+    assertThatThrownBy(() -> service.updateQuestion(1L, 1L, edit))
         .isInstanceOf(BusinessException.class).hasMessageContaining("参考答案");
   }
 
@@ -150,13 +149,14 @@ class KnowledgeBaseQuestionServiceTest {
     var followUp = new KnowledgeBaseQuestionFollowUpDTO("通知谁？", "上传人", List.of("上传人"), "对象：110 分");
     question.setFollowUpsJson(objectMapper.writeValueAsString(List.of(followUp)));
     when(questionRepository.findById(1L)).thenReturn(Optional.of(question));
-    assertThatThrownBy(() -> service.updateStatus(1L, KnowledgeBaseQuestionStatus.ACTIVE))
+    assertThatThrownBy(() -> service.updateStatus(1L, 1L, KnowledgeBaseQuestionStatus.ACTIVE))
         .isInstanceOf(BusinessException.class).hasMessageContaining("第 1 个追问").hasMessageContaining("100 分");
   }
 
   private KnowledgeBaseQuestionEntity entity(String question, String category) {
     KnowledgeBaseEntity kb = new KnowledgeBaseEntity();
     kb.setId(1L);
+    kb.setUserId(1L);
     kb.setName("Spring Boot 实战");
     KnowledgeBaseQuestionEntity entity = new KnowledgeBaseQuestionEntity();
     entity.setKnowledgeBase(kb);

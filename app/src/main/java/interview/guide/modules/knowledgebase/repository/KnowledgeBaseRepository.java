@@ -27,9 +27,24 @@ import java.util.Optional;
 public interface KnowledgeBaseRepository extends JpaRepository<KnowledgeBaseEntity, Long> {
 
     /**
-     * 根据文件哈希查找知识库（用于去重）
+     * 根据文件哈希查找知识库（异步链路使用）
      */
     Optional<KnowledgeBaseEntity> findByFileHash(String fileHash);
+
+    /**
+     * 根据用户和文件哈希查找知识库（用于账号内去重）
+     */
+    Optional<KnowledgeBaseEntity> findByUserIdAndFileHash(Long userId, String fileHash);
+
+    /**
+     * 根据ID和所属用户查找知识库（用户请求链路必须使用，防止越权访问他人知识库）
+     */
+    Optional<KnowledgeBaseEntity> findByIdAndUserId(Long id, Long userId);
+
+    /**
+     * 统计 ID 列表中属于指定用户的知识库数量（批量归属校验）
+     */
+    long countByIdInAndUserId(Collection<Long> ids, Long userId);
 
     /**
      * 锁定知识库行，用于串行化同一知识库的题目生成状态迁移。
@@ -44,46 +59,55 @@ public interface KnowledgeBaseRepository extends JpaRepository<KnowledgeBaseEnti
     boolean existsByFileHash(String fileHash);
 
     /**
-     * 按上传时间倒序查找所有知识库
+     * 按上传时间倒序查找指定用户的所有知识库
      */
-    List<KnowledgeBaseEntity> findAllByOrderByUploadedAtDesc();
+    List<KnowledgeBaseEntity> findByUserIdOrderByUploadedAtDesc(Long userId);
 
     /**
-     * 获取所有不同的分类
+     * 按向量化状态查找当前用户的知识库（按上传时间倒序）
      */
-    @Query("SELECT DISTINCT k.category FROM KnowledgeBaseEntity k WHERE k.category IS NOT NULL ORDER BY k.category")
-    List<String> findAllCategories();
+    List<KnowledgeBaseEntity> findByUserIdAndVectorStatusOrderByUploadedAtDesc(Long userId, VectorStatus vectorStatus);
 
     /**
-     * 根据分类查找知识库
+     * 获取指定用户的不同分类
      */
-    List<KnowledgeBaseEntity> findByCategoryOrderByUploadedAtDesc(String category);
+    @Query("SELECT DISTINCT k.category FROM KnowledgeBaseEntity k "
+        + "WHERE k.userId = :userId AND k.category IS NOT NULL ORDER BY k.category")
+    List<String> findAllCategories(@Param("userId") Long userId);
 
     /**
-     * 查找未分类的知识库
+     * 根据分类查找当前用户的知识库
      */
-    List<KnowledgeBaseEntity> findByCategoryIsNullOrderByUploadedAtDesc();
+    List<KnowledgeBaseEntity> findByUserIdAndCategoryOrderByUploadedAtDesc(Long userId, String category);
 
     /**
-     * 按名称或文件名模糊搜索（不区分大小写）
+     * 查找当前用户未分类的知识库
      */
-    @Query("SELECT k FROM KnowledgeBaseEntity k WHERE LOWER(k.name) LIKE LOWER(CONCAT('%', :keyword, '%')) OR LOWER(k.originalFilename) LIKE LOWER(CONCAT('%', :keyword, '%')) ORDER BY k.uploadedAt DESC")
-    List<KnowledgeBaseEntity> searchByKeyword(@Param("keyword") String keyword);
+    List<KnowledgeBaseEntity> findByUserIdAndCategoryIsNullOrderByUploadedAtDesc(Long userId);
 
     /**
-     * 按文件大小排序
+     * 按名称或文件名模糊搜索当前用户的知识库（不区分大小写）
      */
-    List<KnowledgeBaseEntity> findAllByOrderByFileSizeDesc();
+    @Query("SELECT k FROM KnowledgeBaseEntity k WHERE k.userId = :userId AND "
+        + "(LOWER(k.name) LIKE LOWER(CONCAT('%', :keyword, '%')) "
+        + "OR LOWER(k.originalFilename) LIKE LOWER(CONCAT('%', :keyword, '%'))) "
+        + "ORDER BY k.uploadedAt DESC")
+    List<KnowledgeBaseEntity> searchByKeyword(@Param("userId") Long userId, @Param("keyword") String keyword);
 
     /**
-     * 按访问次数排序
+     * 按文件大小排序（当前用户）
      */
-    List<KnowledgeBaseEntity> findAllByOrderByAccessCountDesc();
+    List<KnowledgeBaseEntity> findByUserIdOrderByFileSizeDesc(Long userId);
 
     /**
-     * 按提问次数排序
+     * 按访问次数排序（当前用户）
      */
-    List<KnowledgeBaseEntity> findAllByOrderByQuestionCountDesc();
+    List<KnowledgeBaseEntity> findByUserIdOrderByAccessCountDesc(Long userId);
+
+    /**
+     * 按提问次数排序（当前用户）
+     */
+    List<KnowledgeBaseEntity> findByUserIdOrderByQuestionCountDesc(Long userId);
 
     /**
      * 按ID批量查询名称，仅投影 id 和 name（返回顺序不保证，调用方自行按输入顺序还原）
@@ -91,6 +115,22 @@ public interface KnowledgeBaseRepository extends JpaRepository<KnowledgeBaseEnti
     @Query("SELECT new interview.guide.modules.knowledgebase.model.KnowledgeBaseNameDTO(k.id, k.name) "
         + "FROM KnowledgeBaseEntity k WHERE k.id IN :ids")
     List<KnowledgeBaseNameDTO> findNamesByIdIn(@Param("ids") Collection<Long> ids);
+
+    /**
+     * 统计当前用户的知识库状态汇总
+     */
+    @Query("SELECT new interview.guide.modules.knowledgebase.model.KnowledgeBaseStatsSummaryDTO("
+        + "COUNT(k), COALESCE(SUM(k.accessCount), 0), "
+        + "COUNT(CASE WHEN k.vectorStatus = 'COMPLETED' THEN 1 END), "
+        + "COUNT(CASE WHEN k.vectorStatus = 'PROCESSING' THEN 1 END)) "
+        + "FROM KnowledgeBaseEntity k WHERE k.userId = :userId")
+    KnowledgeBaseStatsSummaryDTO aggregateStatistics(@Param("userId") Long userId);
+
+    /**
+     * 统计当前用户的知识库总提问次数
+     */
+    @Query("SELECT COALESCE(SUM(k.questionCount), 0) FROM KnowledgeBaseEntity k WHERE k.userId = :userId")
+    long sumQuestionCount(@Param("userId") Long userId);
 
     // ==================== 批量更新 ====================
 
@@ -102,24 +142,6 @@ public interface KnowledgeBaseRepository extends JpaRepository<KnowledgeBaseEnti
     @Modifying
     @Query("UPDATE KnowledgeBaseEntity k SET k.questionCount = k.questionCount + 1 WHERE k.id IN :ids")
     int incrementQuestionCountBatch(@Param("ids") List<Long> ids);
-
-    // ==================== 统计查询 ====================
-
-    /**
-     * 统计总提问次数
-     */
-    @Query("SELECT COALESCE(SUM(k.questionCount), 0) FROM KnowledgeBaseEntity k")
-    long sumQuestionCount();
-
-    /**
-     * 一条聚合查询取出知识库总数、总访问次数、已完成和处理中数量，空表时各项为 0
-     */
-    @Query("SELECT new interview.guide.modules.knowledgebase.model.KnowledgeBaseStatsSummaryDTO("
-        + "COUNT(k), COALESCE(SUM(k.accessCount), 0), "
-        + "COUNT(CASE WHEN k.vectorStatus = 'COMPLETED' THEN 1 END), "
-        + "COUNT(CASE WHEN k.vectorStatus = 'PROCESSING' THEN 1 END)) "
-        + "FROM KnowledgeBaseEntity k")
-    KnowledgeBaseStatsSummaryDTO aggregateStatistics();
 
     /**
      * 按向量化状态查找知识库（按上传时间倒序）

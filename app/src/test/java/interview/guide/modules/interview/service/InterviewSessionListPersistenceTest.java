@@ -150,7 +150,7 @@ class InterviewSessionListPersistenceTest {
     statistics.setStatisticsEnabled(true);
     statistics.clear();
 
-    List<SessionListItemDTO> items = service.findAllListItems();
+    List<SessionListItemDTO> items = service.findAllListItems(1L);
 
     assertThat(statistics.getPrepareStatementCount()).isOne();
     assertThat(statistics.getEntityLoadCount()).isZero();
@@ -168,6 +168,7 @@ class InterviewSessionListPersistenceTest {
   private InterviewSessionEntity session(String sessionId, ResumeEntity resume, Integer totalQuestions,
                                         LocalDateTime createdAt) {
     InterviewSessionEntity session = new InterviewSessionEntity();
+    session.setUserId(1L);
     session.setSessionId(sessionId);
     session.setSkillId("java-backend");
     session.setDifficulty("mid");

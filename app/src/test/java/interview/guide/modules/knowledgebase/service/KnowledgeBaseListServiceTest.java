@@ -98,15 +98,15 @@ class KnowledgeBaseListServiceTest {
     @Test
     @DisplayName("知识库侧指标由一条聚合查询取出，提问次数只数用户消息，总共两次查询")
     void aggregatesOnceAndCountsUserMessagesOnly() {
-      when(knowledgeBaseRepository.aggregateStatistics())
+      when(knowledgeBaseRepository.aggregateStatistics(1L))
           .thenReturn(new KnowledgeBaseStatsSummaryDTO(5L, 12L, 3L, 1L));
-      when(ragChatMessageRepository.countByType(MessageType.USER)).thenReturn(7L);
+      when(ragChatMessageRepository.countByTypeAndUserId(MessageType.USER, 1L)).thenReturn(7L);
 
-      assertThat(service.getStatistics()).isEqualTo(new KnowledgeBaseStatsDTO(5L, 7L, 12L, 3L, 1L));
+      assertThat(service.getStatistics(1L)).isEqualTo(new KnowledgeBaseStatsDTO(5L, 7L, 12L, 3L, 1L));
 
-      verify(knowledgeBaseRepository).aggregateStatistics();
+      verify(knowledgeBaseRepository).aggregateStatistics(1L);
       verifyNoMoreInteractions(knowledgeBaseRepository);
-      verify(ragChatMessageRepository).countByType(MessageType.USER);
+      verify(ragChatMessageRepository).countByTypeAndUserId(MessageType.USER, 1L);
       verifyNoMoreInteractions(ragChatMessageRepository);
     }
   }
