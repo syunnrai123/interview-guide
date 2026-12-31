@@ -121,6 +121,14 @@ public class InterviewSessionEntity {
     // 知识库面试方向（来自题库 category，普通面试为 null）
     @Column(length = 64)
     private String interviewCategory;
+
+    // 创建时使用的自定义职位 ID（弱引用，职位删除后保留）
+    @Column(name = "custom_position_id")
+    private Long customPositionId;
+
+    // 自定义职位名称快照（用于历史记录显示，职位删除后仍可读）
+    @Column(name = "custom_position_name", length = 128)
+    private String customPositionName;
     
     public enum SessionStatus {
         CREATED,      // 会话已创建
@@ -337,6 +345,22 @@ public class InterviewSessionEntity {
 
     public void setInterviewCategory(String interviewCategory) {
         this.interviewCategory = interviewCategory;
+    }
+
+    public Long getCustomPositionId() {
+        return customPositionId;
+    }
+
+    public void setCustomPositionId(Long customPositionId) {
+        this.customPositionId = customPositionId;
+    }
+
+    public String getCustomPositionName() {
+        return customPositionName;
+    }
+
+    public void setCustomPositionName(String customPositionName) {
+        this.customPositionName = customPositionName;
     }
 
     public void addAnswer(InterviewAnswerEntity answer) {

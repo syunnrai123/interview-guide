@@ -108,6 +108,7 @@ public interface InterviewSessionRepository extends JpaRepository<InterviewSessi
           s.sourceType,
           s.knowledgeBaseId,
           s.interviewCategory,
+          s.customPositionName,
           s.createdAt,
           s.completedAt)
       FROM InterviewSessionEntity s

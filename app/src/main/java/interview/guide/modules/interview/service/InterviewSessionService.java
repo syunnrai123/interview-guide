@@ -20,6 +20,8 @@ import interview.guide.modules.interview.model.InterviewSessionEntity;
 import interview.guide.modules.interview.model.SubmitAnswerRequest;
 import interview.guide.modules.interview.model.SubmitAnswerResponse;
 import interview.guide.modules.interview.model.InterviewSessionDTO.SessionStatus;
+import interview.guide.modules.interview.position.service.CustomPositionService;
+import interview.guide.modules.interview.skill.InterviewSkillService.CategoryDTO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
@@ -50,6 +52,7 @@ public class InterviewSessionService {
     private final InterviewQuestionService questionService;
     private final AnswerEvaluationService evaluationService;
     private final InterviewPersistenceService persistenceService;
+    private final CustomPositionService customPositionService;
     private final InterviewSessionCache sessionCache;
     private final ObjectMapper objectMapper;
     private final EvaluateStreamProducer evaluateStreamProducer;
@@ -119,8 +122,21 @@ public class InterviewSessionService {
         String skillId = request.skillId() != null ? request.skillId() : InterviewDefaults.SKILL_ID;
         String difficulty = request.difficulty() != null ? request.difficulty() : InterviewDefaults.DIFFICULTY;
 
-        log.info("创建新面试会话: {}, skill: {}, difficulty: {}, questionCount: {}, resumeId: {}",
-            sessionId, skillId, difficulty, request.questionCount(), request.resumeId());
+        // 指定已保存自定义职位时，以服务端存储的 JD 与分类为准（防止前端数据被篡改或本地状态过期）
+        List<CategoryDTO> customCategories = request.customCategories();
+        String jdText = request.jdText();
+        Long customPositionId = request.customPositionId();
+        String customPositionName = null;
+        if (customPositionId != null) {
+            CustomPositionService.CustomPositionData position =
+                customPositionService.getOwnedData(userId, customPositionId);
+            customCategories = position.categories();
+            jdText = position.jdText();
+            customPositionName = position.name();
+        }
+
+        log.info("创建新面试会话: {}, skill: {}, difficulty: {}, questionCount: {}, resumeId: {}, customPositionId: {}",
+            sessionId, skillId, difficulty, request.questionCount(), request.resumeId(), customPositionId);
 
         // 获取历史问题（通用模式按 skillId 查询，有简历时按 resumeId + skillId 精确匹配）
         List<HistoricalQuestion> historicalQuestions =
@@ -134,8 +150,8 @@ public class InterviewSessionService {
             request.resumeText(),
             request.questionCount(),
             historicalQuestions,
-            request.customCategories(),
-            request.jdText()
+            customCategories,
+            jdText
         );
 
         if (requestId != null) {
@@ -149,6 +165,8 @@ public class InterviewSessionService {
                     request.llmProvider(),
                     skillId,
                     difficulty,
+                    customPositionId,
+                    customPositionName,
                     requestId
                 );
             } catch (Exception e) {
@@ -163,7 +181,8 @@ public class InterviewSessionService {
         } else {
             try {
                 persistenceService.saveSession(userId, sessionId, request.resumeId(),
-                    questions.size(), questions, request.llmProvider(), skillId, difficulty);
+                    questions.size(), questions, request.llmProvider(), skillId, difficulty,
+                    customPositionId, customPositionName);
             } catch (Exception e) {
                 throw new BusinessException(ErrorCode.INTERNAL_ERROR, "创建面试会话失败，请重试", e);
             }

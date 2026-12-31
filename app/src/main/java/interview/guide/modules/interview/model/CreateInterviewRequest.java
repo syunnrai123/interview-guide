@@ -32,5 +32,7 @@ public record CreateInterviewRequest(
 
     String jdText,                         // JD 原文（自定义面试时作为出题依据）
 
+    Long customPositionId,                 // 已保存自定义职位 ID（提供时以服务端存储的 JD/分类为准）
+
     String requestId                       // 创建请求幂等键，刷新/重试时复用同一会话
 ) {}

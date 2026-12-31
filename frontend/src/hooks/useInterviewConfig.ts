@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { skillApi, type SkillDTO, type CategoryDTO } from '../api/skill';
+import { customPositionApi, type CustomPositionDTO } from '../api/customPosition';
 import { historyApi, type ResumeListItem } from '../api/history';
 import { getSkillIcon } from '../utils/skillIcons';
 import type { VoiceInterviewMode } from '../api/voiceInterview';
@@ -38,6 +39,10 @@ export interface InterviewConfigState {
   parsingJd: boolean;
   jdNeedsReparse: boolean;
   isCustomStartDisabled: boolean;
+  savedPositions: CustomPositionDTO[];
+  selectedSavedPositionId: number | undefined;
+  savedPositionName: string;
+  savingPosition: boolean;
 }
 
 export function useInterviewConfig(options?: {
@@ -63,6 +68,10 @@ export function useInterviewConfig(options?: {
   const [parsedCustomJdText, setParsedCustomJdText] = useState('');
   const [customCategories, setCustomCategories] = useState<CategoryDTO[]>([]);
   const [parsingJd, setParsingJd] = useState(false);
+  const [savedPositions, setSavedPositions] = useState<CustomPositionDTO[]>([]);
+  const [selectedSavedPositionId, setSelectedSavedPositionId] = useState<number | undefined>(undefined);
+  const [savedPositionName, setSavedPositionName] = useState('');
+  const [savingPosition, setSavingPosition] = useState(false);
 
   const isCustomSkill = skillId === CUSTOM_SKILL_ID;
   const jdNeedsReparse = parsedCustomJdText.length > 0 && customJdText !== parsedCustomJdText;
@@ -92,6 +101,36 @@ export function useInterviewConfig(options?: {
     }
   };
 
+  const loadSavedPositions = async () => {
+    try {
+      const data = await customPositionApi.list();
+      setSavedPositions(data);
+    } catch (err) {
+      console.error('Failed to load custom positions:', err);
+    }
+  };
+
+  /** 切换面试方向：预设方向或空白自定义入口时，清除已保存职位的选中态 */
+  const selectSkill = (id: string) => {
+    setSkillId(id);
+    setSelectedSavedPositionId(undefined);
+  };
+
+  /** 选中已保存的自定义职位：直接填充 JD 与分类，无需重新解析 */
+  const selectSavedPosition = (position: CustomPositionDTO) => {
+    setSkillId(CUSTOM_SKILL_ID);
+    setSelectedSavedPositionId(position.id);
+    setCustomJdText(position.jdText);
+    setParsedCustomJdText(position.jdText);
+    setCustomCategories(position.categories);
+  };
+
+  /** 从 JD 提取默认职位名：取首个非空行并截断 */
+  const deriveDefaultPositionName = (jd: string): string => {
+    const firstLine = jd.split('\n').map(l => l.trim()).find(Boolean) ?? '';
+    return firstLine.length > 40 ? `${firstLine.slice(0, 40)}...` : firstLine;
+  };
+
   const handleParseJd = async () => {
     if (!customJdText || customJdText.length < MIN_JD_LENGTH) {
       alert(`JD 内容太少（至少 ${MIN_JD_LENGTH} 字），请补充后重试`);
@@ -102,10 +141,48 @@ export function useInterviewConfig(options?: {
       const categories = await skillApi.parseJd(customJdText);
       setCustomCategories(categories);
       setParsedCustomJdText(customJdText);
+      // 新解析的是临时 JD，脱离已保存职位的选中态；预填默认名称便于保存
+      setSelectedSavedPositionId(undefined);
+      setSavedPositionName(deriveDefaultPositionName(customJdText));
     } catch {
       alert('JD 解析失败，请重试或选择预设主题');
     } finally {
       setParsingJd(false);
+    }
+  };
+
+  /** 保存当前解析结果为自定义职位，保存成功后直接选中以便复用 */
+  const handleSavePosition = async () => {
+    if (!parsedCustomJdText || customCategories.length === 0) {
+      return;
+    }
+    setSavingPosition(true);
+    try {
+      const name = savedPositionName.trim() || deriveDefaultPositionName(parsedCustomJdText);
+      const created = await customPositionApi.create({
+        name,
+        jdText: parsedCustomJdText,
+        categories: customCategories,
+      });
+      setSavedPositions(prev => [created, ...prev]);
+      setSelectedSavedPositionId(created.id);
+      setSavedPositionName('');
+    } catch {
+      alert('保存职位失败，请稍后重试');
+    } finally {
+      setSavingPosition(false);
+    }
+  };
+
+  const handleDeleteSavedPosition = async (position: CustomPositionDTO) => {
+    try {
+      await customPositionApi.remove(position.id);
+      setSavedPositions(prev => prev.filter(p => p.id !== position.id));
+      if (selectedSavedPositionId === position.id) {
+        setSelectedSavedPositionId(undefined);
+      }
+    } catch {
+      alert('删除职位失败，请稍后重试');
     }
   };
 
@@ -118,6 +195,7 @@ export function useInterviewConfig(options?: {
       }
       loadSkills();
       loadResumes();
+      loadSavedPositions();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoLoad, defaultMode, defaultResumeId]);
@@ -127,6 +205,7 @@ export function useInterviewConfig(options?: {
     mode, setMode,
     voiceMode, setVoiceMode,
     skillId, setSkillId,
+    selectSkill,
     difficulty, setDifficulty,
     skills, setSkills,
     loadingSkills,
@@ -143,10 +222,18 @@ export function useInterviewConfig(options?: {
     jdNeedsReparse,
     isCustomStartDisabled,
     isCustomSkill,
+    savedPositions,
+    selectedSavedPositionId,
+    savedPositionName, setSavedPositionName,
+    savingPosition,
     // Actions
     loadSkills,
     loadResumes,
+    loadSavedPositions,
     handleParseJd,
+    handleSavePosition,
+    handleDeleteSavedPosition,
+    selectSavedPosition,
     // Helpers
     getSkillIcon,
     get selectedSkill() { return skills.find(s => s.id === skillId); },

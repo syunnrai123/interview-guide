@@ -121,11 +121,11 @@ class InterviewSessionListPersistenceTest {
 
       assertThat(listItems()).containsExactly(
           new SessionListItemDTO("normal-1", "java-backend", "mid", resume.getId(), 5,
-              SessionStatus.CREATED, null, null, null, "NORMAL", null, null,
+              SessionStatus.CREATED, null, null, null, "NORMAL", null, null, null,
               normalCreatedAt, null),
           new SessionListItemDTO("kb-1", "knowledge-base", "senior", null, 0,
               SessionStatus.EVALUATED, AsyncTaskStatus.FAILED, "模型调用超时", 82,
-              "KNOWLEDGE_BASE", 7L, "MySQL", kbCreatedAt, kbCompletedAt));
+              "KNOWLEDGE_BASE", 7L, "MySQL", null, kbCreatedAt, kbCompletedAt));
     }
 
     @Test

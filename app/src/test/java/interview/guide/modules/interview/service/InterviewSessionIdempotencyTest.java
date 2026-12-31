@@ -13,10 +13,13 @@ import interview.guide.modules.interview.model.InterviewSessionDTO;
 import interview.guide.modules.interview.model.InterviewSessionDTO.SessionStatus;
 import interview.guide.modules.interview.model.InterviewSessionEntity;
 import interview.guide.modules.interview.model.SubmitAnswerRequest;
+import interview.guide.modules.interview.position.service.CustomPositionService;
+import interview.guide.modules.interview.skill.InterviewSkillService.CategoryDTO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.databind.ObjectMapper;
@@ -47,6 +50,8 @@ class InterviewSessionIdempotencyTest {
   @Mock
   private InterviewPersistenceService persistenceService;
   @Mock
+  private CustomPositionService customPositionService;
+  @Mock
   private InterviewSessionCache sessionCache;
   @Mock
   private EvaluateStreamProducer evaluateStreamProducer;
@@ -65,6 +70,7 @@ class InterviewSessionIdempotencyTest {
         questionService,
         evaluationService,
         persistenceService,
+        customPositionService,
         sessionCache,
         objectMapper,
         evaluateStreamProducer,
@@ -116,6 +122,7 @@ class InterviewSessionIdempotencyTest {
         "mid",
         null,
         null,
+        null,
         requestId
     );
 
@@ -158,7 +165,7 @@ class InterviewSessionIdempotencyTest {
     when(redisService.executeWithLock(anyString(), anyLong(), anyLong(), any(), any()))
         .thenThrow(failure);
     var request = new CreateInterviewRequest("", 3, 7L, false, "glm", "java-backend", "mid",
-        null, null, null);
+        null, null, null, null);
 
     assertThatThrownBy(() -> service.createSession(request, 1L)).isSameAs(failure);
     verifyNoInteractions(questionService);
@@ -168,11 +175,47 @@ class InterviewSessionIdempotencyTest {
   @DisplayName("未传请求编号时，题单写库失败也不能创建仅存在于缓存的面试")
   void requiresDurableQuestionsWithoutRequestId() {
     var request = new CreateInterviewRequest("", 2, null, true, "glm", "java-backend", "mid",
-        null, null, null);
-    when(persistenceService.saveSession(any(), anyString(), any(), anyInt(), any(), any(), any(), any()))
+        null, null, null, null);
+    when(persistenceService.saveSession(any(), anyString(), any(), anyInt(), any(), any(), any(), any(),
+        any(), any()))
         .thenThrow(new IllegalStateException("模拟写库失败"));
 
     assertThatThrownBy(() -> service.createSession(request, 1L)).isInstanceOf(BusinessException.class);
     verifyNoInteractions(sessionCache);
+  }
+
+  @Test
+  @DisplayName("传入已保存自定义职位 ID 时，以服务端存储的 JD 与分类出题并落职位快照")
+  void resolvesSavedCustomPositionWhenCreatingSession() {
+    List<InterviewQuestionDTO> questions = List.of(InterviewQuestionDTO.create(0, "JD 相关问题", "Java", "Java"));
+    when(questionService.generateQuestionsBySkill(any(), anyString(), anyString(), any(), anyInt(),
+        any(), any(), any())).thenReturn(questions);
+    when(persistenceService.saveSession(any(), anyString(), any(), anyInt(), any(), any(), any(), any(),
+        any(), any())).thenReturn(new InterviewSessionEntity());
+    var positionData = new CustomPositionService.CustomPositionData(
+        5L, "直播后端开发",
+        "负责直播业务后端开发，要求熟悉 Java 高并发。",
+        List.of(new CategoryDTO("JAVA_BACKEND", "Java 基础", "CORE", null, true)));
+    when(customPositionService.getOwnedData(1L, 5L)).thenReturn(positionData);
+    var request = new CreateInterviewRequest("", 2, null, true, "glm", "custom", "mid",
+        List.of(new CategoryDTO("STALE", "过期分类", "CORE", null, true)), "过期 JD", 5L, null);
+
+    var result = service.createSession(request, 1L);
+
+    assertThat(result.sessionId()).isNotBlank();
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<List<CategoryDTO>> categoriesCaptor = ArgumentCaptor.forClass(List.class);
+    ArgumentCaptor<String> jdCaptor = ArgumentCaptor.forClass(String.class);
+    verify(questionService).generateQuestionsBySkill(any(), anyString(), anyString(), any(), anyInt(),
+        any(), categoriesCaptor.capture(), jdCaptor.capture());
+    assertThat(categoriesCaptor.getValue()).extracting(CategoryDTO::key).containsExactly("JAVA_BACKEND");
+    assertThat(jdCaptor.getValue()).contains("直播业务后端开发");
+
+    ArgumentCaptor<Long> positionIdCaptor = ArgumentCaptor.forClass(Long.class);
+    ArgumentCaptor<String> positionNameCaptor = ArgumentCaptor.forClass(String.class);
+    verify(persistenceService).saveSession(any(), anyString(), any(), anyInt(), any(), any(), any(), any(),
+        positionIdCaptor.capture(), positionNameCaptor.capture());
+    assertThat(positionIdCaptor.getValue()).isEqualTo(5L);
+    assertThat(positionNameCaptor.getValue()).isEqualTo("直播后端开发");
   }
 }

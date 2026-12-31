@@ -794,7 +794,9 @@ class AuthIntegrationTest {
             llm_provider VARCHAR(50),
             source_type VARCHAR(32),
             knowledge_base_id BIGINT,
-            interview_category VARCHAR(64)
+            interview_category VARCHAR(64),
+            custom_position_id BIGINT,
+            custom_position_name VARCHAR(128)
           )
           """);
       jdbc.execute("""

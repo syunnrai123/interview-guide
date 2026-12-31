@@ -38,6 +38,8 @@ public enum ErrorCode {
     INTERVIEW_NOT_COMPLETED(3007, "面试尚未完成"),
     INTERVIEW_ANSWER_SAVE_FAILED(3008, "面试答案保存失败"),
     INTERVIEW_QUESTION_INSUFFICIENT(3009, "符合条件的面试问题不足"),
+    CUSTOM_POSITION_NOT_FOUND(3010, "自定义职位不存在或已删除"),
+    CUSTOM_POSITION_LIMIT_EXCEEDED(3011, "自定义职位数量已达上限"),
     
     // ========== 存储模块错误 4xxx ==========
     STORAGE_UPLOAD_FAILED(4001, "文件上传失败"),

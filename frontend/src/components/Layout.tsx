@@ -75,9 +75,13 @@ export default function Layout({ authEnabled = false, session = null, onLogout }
           resumeId: config.resumeId,
           interviewConfig: {
             skillId: config.skillId,
+            skillName: config.skillName,
             difficulty: config.difficulty,
             questionCount: config.questionCount,
             llmProvider: config.llmProvider,
+            jdText: config.customJdText,
+            customCategories: config.customCategories,
+            customPositionId: config.customPositionId,
           },
         },
       });

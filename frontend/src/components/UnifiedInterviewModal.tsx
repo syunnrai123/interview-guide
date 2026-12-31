@@ -1,12 +1,13 @@
 import { useEffect } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  X, Sparkles, FileText, Mic,
+  X, Sparkles, FileText, Mic, BookmarkPlus,
   FileStack, ChevronDown, ChevronUp, Loader2
 } from 'lucide-react';
 import { useInterviewConfig, CUSTOM_SKILL_ID, DIFFICULTY_OPTIONS, type InterviewMode, type Difficulty } from '../hooks/useInterviewConfig';
 import { getSkillIcon } from '../utils/skillIcons';
 import type { VoiceInterviewMode } from '../api/voiceInterview';
+import SavedPositionList from './SavedPositionList';
 
 // Re-export for backward compatibility
 export type { InterviewMode, Difficulty };
@@ -28,6 +29,7 @@ export interface UnifiedInterviewConfig {
   interviewMode?: VoiceInterviewMode;
   customJdText?: string;
   customCategories?: import('../api/skill').CategoryDTO[];
+  customPositionId?: number;
 }
 
 interface UnifiedInterviewModalProps {
@@ -64,6 +66,7 @@ export default function UnifiedInterviewModal({
       }
       config.loadSkills();
       config.loadResumes();
+      config.loadSavedPositions();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, defaultMode, defaultResumeId]);
@@ -90,6 +93,7 @@ export default function UnifiedInterviewModal({
       interviewMode: config.voiceMode,
       customJdText: config.isCustomSkill ? config.parsedCustomJdText : undefined,
       customCategories: config.isCustomSkill ? config.customCategories : undefined,
+      customPositionId: config.isCustomSkill ? config.selectedSavedPositionId : undefined,
     });
   };
 
@@ -213,7 +217,7 @@ export default function UnifiedInterviewModal({
                         return (
                           <button
                             key={skill.id}
-                            onClick={() => config.setSkillId(skill.id)}
+                            onClick={() => config.selectSkill(skill.id)}
                             className={`flex items-center gap-3 p-3 rounded-xl border-2 transition-all duration-200 text-left
                               ${selected
                                 ? 'border-primary-500 bg-primary-50/80 dark:bg-primary-900/20'
@@ -241,7 +245,7 @@ export default function UnifiedInterviewModal({
                       })}
                       {/* 自定义按钮 */}
                       <button
-                        onClick={() => config.setSkillId(CUSTOM_SKILL_ID)}
+                        onClick={() => config.selectSkill(CUSTOM_SKILL_ID)}
                         className={`flex items-center gap-3 p-3 rounded-xl border-2 border-dashed transition-all duration-200 text-left
                           ${config.isCustomSkill
                             ? 'border-primary-500 bg-primary-50/80 dark:bg-primary-900/20'
@@ -266,6 +270,11 @@ export default function UnifiedInterviewModal({
                       </button>
                     </div>
                   )}
+                  <SavedPositionList
+                    positions={config.savedPositions}
+                    selectedId={config.selectedSavedPositionId}
+                    onSelect={config.selectSavedPosition}
+                  />
                 </div>
 
                 {/* 自定义 JD 输入 */}
@@ -310,6 +319,36 @@ export default function UnifiedInterviewModal({
                               </span>
                             ))}
                           </div>
+                        )}
+                        {config.customCategories.length > 0 && !config.selectedSavedPositionId && (
+                          <div className="flex items-center gap-2">
+                            <input
+                              value={config.savedPositionName}
+                              onChange={e => config.setSavedPositionName(e.target.value)}
+                              placeholder="职位名称（保存后可在「我的职位」中直接复用）"
+                              maxLength={128}
+                              className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700
+                                bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white
+                                placeholder:text-slate-400 focus:outline-none focus:ring-2
+                                focus:ring-primary-500/50 transition-shadow"
+                            />
+                            <button
+                              onClick={config.handleSavePosition}
+                              disabled={config.savingPosition || config.jdNeedsReparse}
+                              className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-lg whitespace-nowrap
+                                border border-primary-200 dark:border-primary-700/50 text-primary-600 dark:text-primary-300
+                                hover:bg-primary-50 dark:hover:bg-primary-900/20 disabled:opacity-50
+                                disabled:cursor-not-allowed transition-colors"
+                            >
+                              {config.savingPosition ? <Loader2 className="w-4 h-4 animate-spin" /> : <BookmarkPlus className="w-4 h-4" />}
+                              保存职位
+                            </button>
+                          </div>
+                        )}
+                        {config.selectedSavedPositionId && !config.jdNeedsReparse && (
+                          <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                            已从「我的职位」载入，可直接开始面试。
+                          </p>
                         )}
                         {config.jdNeedsReparse && (
                           <p className="text-xs text-amber-600 dark:text-amber-400">
