@@ -294,7 +294,7 @@ export default function InterviewHistoryPage({
         sourceType: session.sourceType,
         title: session.sourceType === 'KNOWLEDGE_BASE'
           ? `${getTemplateName(session.skillId, skills)} · 知识库面试`
-          : getTemplateName(session.skillId, skills),
+          : getTemplateName(session.skillId, skills, session.customPositionName),
         sessionId: session.sessionId,
         status: session.status,
         evaluateStatus: session.evaluateStatus ?? undefined,

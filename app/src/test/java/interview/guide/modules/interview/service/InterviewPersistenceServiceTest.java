@@ -58,7 +58,7 @@ class InterviewPersistenceServiceTest {
     when(sessionRepository.save(any(InterviewSessionEntity.class)))
         .thenAnswer(invocation -> invocation.getArgument(0));
 
-    service.saveSession(1L, "sid2", null, 1, List.of(), "dashscope", "java-backend", "mid");
+    service.saveSession(1L, "sid2", null, 1, List.of(), "dashscope", "java-backend", "mid", null, null);
 
     ArgumentCaptor<InterviewSessionEntity> captor = ArgumentCaptor.forClass(InterviewSessionEntity.class);
     verify(sessionRepository).save(captor.capture());
@@ -66,6 +66,23 @@ class InterviewPersistenceServiceTest {
     assertThat(saved.getInterviewCategory()).isNull();
     assertThat(saved.getSourceType()).isEqualTo("NORMAL");
     assertThat(saved.getKnowledgeBaseId()).isNull();
+  }
+
+  @Test
+  @DisplayName("自定义职位面试保存时写入职位 ID 与名称快照")
+  void shouldSaveCustomPositionReference() {
+    InterviewPersistenceService service = newService();
+    when(sessionRepository.save(any(InterviewSessionEntity.class)))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+
+    service.saveSession(1L, "sid3", null, 1, List.of(), "dashscope", "custom", "mid",
+        5L, "直播后端开发");
+
+    ArgumentCaptor<InterviewSessionEntity> captor = ArgumentCaptor.forClass(InterviewSessionEntity.class);
+    verify(sessionRepository).save(captor.capture());
+    InterviewSessionEntity saved = captor.getValue();
+    assertThat(saved.getCustomPositionId()).isEqualTo(5L);
+    assertThat(saved.getCustomPositionName()).isEqualTo("直播后端开发");
   }
 
   private InterviewPersistenceService newService() {

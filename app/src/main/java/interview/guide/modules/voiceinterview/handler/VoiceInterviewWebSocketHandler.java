@@ -9,6 +9,7 @@ import interview.guide.modules.auth.model.AccountPrincipal;
 import interview.guide.modules.voiceinterview.dto.WebSocketControlMessage;
 import interview.guide.modules.voiceinterview.dto.WebSocketSubtitleMessage;
 import interview.guide.modules.voiceinterview.model.VoiceInterviewMessageEntity;
+import interview.guide.modules.voiceinterview.model.VoiceInterviewMode;
 import interview.guide.modules.voiceinterview.model.VoiceInterviewSessionEntity;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
 import interview.guide.modules.voiceinterview.context.VoiceContextCompressor;
@@ -157,6 +158,16 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
         String sessionId = extractSessionId(session);
 
         if (!requireSessionOwner(session, sessionId)) {
+            session.close(CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+
+        // 全双工会话走浏览器 WebRTC 直连，不走半双工 WebSocket 管道
+        VoiceInterviewSessionEntity existingSession = getSessionEntity(sessionId);
+        if (existingSession != null
+            && existingSession.getInterviewMode() == VoiceInterviewMode.FULL_DUPLEX) {
+            log.warn("拒绝全双工会话使用半双工 WebSocket: sessionId={}", sessionId);
+            sendError(session, "该会话为全双工语音模式，请使用全双工实时连接");
             session.close(CloseStatus.POLICY_VIOLATION);
             return;
         }

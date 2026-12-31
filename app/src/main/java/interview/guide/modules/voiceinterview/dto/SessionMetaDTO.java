@@ -25,4 +25,6 @@ public class SessionMetaDTO {
     private Long messageCount;
     private String evaluateStatus;
     private String evaluateError;
+    /** 语音面试模式：PIPELINE（半双工）或 FULL_DUPLEX（全双工） */
+    private String interviewMode;
 }

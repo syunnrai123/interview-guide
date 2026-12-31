@@ -41,6 +41,7 @@ import interview.guide.modules.resume.service.ResumePersistenceService;
 import interview.guide.modules.resume.service.ResumeUploadService;
 import interview.guide.modules.voiceinterview.controller.VoiceInterviewController;
 import interview.guide.modules.voiceinterview.listener.VoiceEvaluateStreamProducer;
+import interview.guide.modules.voiceinterview.service.RealtimeTokenService;
 import interview.guide.modules.voiceinterview.service.VoiceInterviewEvaluationService;
 import interview.guide.modules.voiceinterview.service.VoiceInterviewService;
 import jakarta.persistence.EntityManagerFactory;
@@ -793,7 +794,9 @@ class AuthIntegrationTest {
             llm_provider VARCHAR(50),
             source_type VARCHAR(32),
             knowledge_base_id BIGINT,
-            interview_category VARCHAR(64)
+            interview_category VARCHAR(64),
+            custom_position_id BIGINT,
+            custom_position_name VARCHAR(128)
           )
           """);
       jdbc.execute("""
@@ -905,6 +908,11 @@ class AuthIntegrationTest {
     @Bean
     VoiceEvaluateStreamProducer voiceEvaluateStreamProducer() {
       return mock(VoiceEvaluateStreamProducer.class);
+    }
+
+    @Bean
+    RealtimeTokenService realtimeTokenService() {
+      return mock(RealtimeTokenService.class);
     }
 
     @Bean

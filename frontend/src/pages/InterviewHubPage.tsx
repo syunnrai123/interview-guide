@@ -2,12 +2,13 @@ import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ChevronDown, ChevronUp, FileStack, FileText, Loader2, Mic,
+  BookmarkPlus, ChevronDown, ChevronUp, FileStack, FileText, Loader2, Mic,
   RefreshCw, Sparkles,
 } from 'lucide-react';
 import { type SkillDTO } from '../api/skill';
 import { interviewApi, type TextSessionMeta } from '../api/interview';
 import { voiceInterviewApi, type SessionMeta } from '../api/voiceInterview';
+import { type CustomPositionDTO } from '../api/customPosition';
 import { getSkillIcon } from '../utils/skillIcons';
 import { getTemplateName } from '../utils/voiceInterview';
 import { getScoreTextColor } from '../utils/score';
@@ -20,6 +21,8 @@ import {
 } from '../hooks/useInterviewConfig';
 import {ROUTES} from '../constants/routes';
 import { createUuid } from '../utils/uuid';
+import SavedPositionList from '../components/SavedPositionList';
+import ConfirmDialog from '../components/ConfirmDialog';
 
 // 统一的面试记录项
 interface RecentInterviewItem {
@@ -42,6 +45,9 @@ export default function InterviewHubPage() {
   const [recentInterviews, setRecentInterviews] = useState<RecentInterviewItem[]>([]);
   const [loadingRecent, setLoadingRecent] = useState(false);
 
+  // === 删除自定义职位确认 ===
+  const [deletePositionTarget, setDeletePositionTarget] = useState<CustomPositionDTO | null>(null);
+
   const loadRecentInterviews = useCallback(async (allSkills: SkillDTO[]) => {
     setLoadingRecent(true);
     try {
@@ -54,7 +60,7 @@ export default function InterviewHubPage() {
         ...textSessions.map(s => ({
           id: s.sessionId,
           type: 'text' as const,
-          title: getTemplateName(s.skillId, allSkills),
+          title: getTemplateName(s.skillId, allSkills, s.customPositionName),
           status: s.status,
           evaluateStatus: s.evaluateStatus,
           overallScore: s.overallScore,
@@ -80,10 +86,14 @@ export default function InterviewHubPage() {
     }
   }, []);
 
-  // 初始加载：skills 和 resumes 并行，再用 skills 加载面试记录
+  // 初始加载：skills、resumes、自定义职位并行，再用 skills 加载面试记录
   useEffect(() => {
     const init = async () => {
-      const [skills] = await Promise.all([config.loadSkills(), config.loadResumes()]);
+      const [skills] = await Promise.all([
+        config.loadSkills(),
+        config.loadResumes(),
+        config.loadSavedPositions(),
+      ]);
       await loadRecentInterviews(skills);
     };
     init();
@@ -110,11 +120,16 @@ export default function InterviewHubPage() {
             llmProvider: config.llmProvider,
             jdText: config.isCustomSkill ? config.parsedCustomJdText : undefined,
             customCategories: config.isCustomSkill ? config.customCategories : undefined,
+            customPositionId: config.isCustomSkill ? config.selectedSavedPositionId : undefined,
           },
         },
       });
     } else {
-      const params = new URLSearchParams({ skillId: config.skillId, difficulty: config.difficulty });
+      const params = new URLSearchParams({
+        skillId: config.skillId,
+        difficulty: config.difficulty,
+        interviewMode: config.voiceMode,
+      });
       navigate(`/voice-interview?${params.toString()}`, {
         state: {
           voiceConfig: {
@@ -126,6 +141,7 @@ export default function InterviewHubPage() {
             plannedDuration: config.plannedDuration,
             resumeId: config.resumeId,
             llmProvider: config.llmProvider,
+            interviewMode: config.voiceMode,
           },
         },
       });
@@ -217,7 +233,7 @@ export default function InterviewHubPage() {
                   return (
                     <button
                       key={skill.id}
-                      onClick={() => config.setSkillId(skill.id)}
+                      onClick={() => config.selectSkill(skill.id)}
                       className={`flex items-center gap-2.5 p-3 rounded-xl border-2 transition-all duration-200 text-left
                         ${selected
                           ? 'border-primary-500 bg-primary-50/80 dark:bg-primary-900/20'
@@ -242,7 +258,7 @@ export default function InterviewHubPage() {
                 })}
                 {/* 自定义按钮 */}
                 <button
-                  onClick={() => config.setSkillId(CUSTOM_SKILL_ID)}
+                  onClick={() => config.selectSkill(CUSTOM_SKILL_ID)}
                   className={`flex items-center gap-2.5 p-3 rounded-xl border-2 border-dashed transition-all duration-200 text-left
                     ${config.isCustomSkill
                       ? 'border-primary-500 bg-primary-50/80 dark:bg-primary-900/20'
@@ -265,6 +281,12 @@ export default function InterviewHubPage() {
                 </button>
               </div>
             )}
+            <SavedPositionList
+              positions={config.savedPositions}
+              selectedId={config.selectedSavedPositionId}
+              onSelect={config.selectSavedPosition}
+              onDelete={setDeletePositionTarget}
+            />
           </div>
 
           {/* 自定义 JD 输入 */}
@@ -309,6 +331,36 @@ export default function InterviewHubPage() {
                         </span>
                       ))}
                     </div>
+                  )}
+                  {config.customCategories.length > 0 && !config.selectedSavedPositionId && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={config.savedPositionName}
+                        onChange={e => config.setSavedPositionName(e.target.value)}
+                        placeholder="职位名称（保存后可在「我的职位」中直接复用）"
+                        maxLength={128}
+                        className="flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700
+                          bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white
+                          placeholder:text-slate-400 focus:outline-none focus:ring-2
+                          focus:ring-primary-500/50 transition-shadow"
+                      />
+                      <button
+                        onClick={config.handleSavePosition}
+                        disabled={config.savingPosition || config.jdNeedsReparse}
+                        className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-lg whitespace-nowrap
+                          border border-primary-200 dark:border-primary-700/50 text-primary-600 dark:text-primary-300
+                          hover:bg-primary-50 dark:hover:bg-primary-900/20 disabled:opacity-50
+                          disabled:cursor-not-allowed transition-colors"
+                      >
+                        {config.savingPosition ? <Loader2 className="w-4 h-4 animate-spin" /> : <BookmarkPlus className="w-4 h-4" />}
+                        保存职位
+                      </button>
+                    </div>
+                  )}
+                  {config.selectedSavedPositionId && !config.jdNeedsReparse && (
+                    <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                      已从「我的职位」载入，可直接开始面试。
+                    </p>
                   )}
                   {config.jdNeedsReparse && (
                     <p className="text-xs text-amber-600 dark:text-amber-400">
@@ -412,29 +464,64 @@ export default function InterviewHubPage() {
                   </div>
                 )}
 
-                {/* 语音面试 - 时长 */}
+                {/* 语音面试 - 交互模式与时长 */}
                 {config.mode === 'voice' && (
-                  <div className="bg-slate-50/80 dark:bg-slate-900/50 rounded-xl p-4 border border-slate-200 dark:border-slate-700">
-                    <div className="flex items-center justify-between mb-3">
-                      <p className="font-semibold text-sm text-slate-900 dark:text-white">计划面试时长</p>
-                      <div className="text-2xl font-bold tabular-nums text-primary-600 dark:text-primary-400">
-                        {config.plannedDuration}
-                        <span className="text-xs font-normal text-slate-400 ml-0.5">min</span>
+                  <div className="bg-slate-50/80 dark:bg-slate-900/50 rounded-xl p-4 border border-slate-200 dark:border-slate-700 space-y-4">
+                    <div>
+                      <p className="font-semibold text-sm text-slate-900 dark:text-white mb-2">语音交互模式</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {([
+                          {
+                            value: 'FULL_DUPLEX' as const,
+                            label: '全双工（实时打断）',
+                            desc: 'WebRTC 直连 Realtime 模型，开口即可打断',
+                          },
+                          {
+                            value: 'PIPELINE' as const,
+                            label: '半双工（手动提交）',
+                            desc: 'ASR + LLM + TTS，说完手动提交',
+                          },
+                        ]).map(opt => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => config.setVoiceMode(opt.value)}
+                            className={`p-3 rounded-xl border-2 text-left transition-all duration-200 ${
+                              config.voiceMode === opt.value
+                                ? 'border-primary-500 bg-primary-50/80 dark:bg-primary-900/20'
+                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600'
+                            }`}
+                          >
+                            <p className={`text-xs font-semibold ${config.voiceMode === opt.value ? 'text-primary-700 dark:text-primary-300' : 'text-slate-700 dark:text-slate-300'}`}>
+                              {opt.label}
+                            </p>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">{opt.desc}</p>
+                          </button>
+                        ))}
                       </div>
                     </div>
-                    <input
-                      type="range"
-                      min="15"
-                      max="60"
-                      step="5"
-                      value={config.plannedDuration}
-                      onChange={e => config.setPlannedDuration(parseInt(e.target.value))}
-                      className="w-full h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer
-                        [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4
-                        [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full
-                        [&::-webkit-slider-thumb]:bg-primary-500 [&::-webkit-slider-thumb]:cursor-pointer
-                        [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:shadow-primary-500/30"
-                    />
+                    <div>
+                      <div className="flex items-center justify-between mb-3">
+                        <p className="font-semibold text-sm text-slate-900 dark:text-white">计划面试时长</p>
+                        <div className="text-2xl font-bold tabular-nums text-primary-600 dark:text-primary-400">
+                          {config.plannedDuration}
+                          <span className="text-xs font-normal text-slate-400 ml-0.5">min</span>
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min="15"
+                        max="60"
+                        step="5"
+                        value={config.plannedDuration}
+                        onChange={e => config.setPlannedDuration(parseInt(e.target.value))}
+                        className="w-full h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer
+                          [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4
+                          [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full
+                          [&::-webkit-slider-thumb]:bg-primary-500 [&::-webkit-slider-thumb]:cursor-pointer
+                          [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:shadow-primary-500/30"
+                      />
+                    </div>
                   </div>
                 )}
               </motion.div>
@@ -547,6 +634,22 @@ export default function InterviewHubPage() {
         )}
       </div>
 
+      {/* 删除自定义职位确认 */}
+      <ConfirmDialog
+        open={deletePositionTarget !== null}
+        title="删除自定义职位"
+        message={deletePositionTarget ? `确定删除「${deletePositionTarget.name}」吗？已保存的面试记录不受影响。` : ''}
+        confirmText="删除"
+        confirmVariant="danger"
+        loading={config.savingPosition}
+        onConfirm={() => {
+          if (deletePositionTarget) {
+            config.handleDeleteSavedPosition(deletePositionTarget);
+          }
+          setDeletePositionTarget(null);
+        }}
+        onCancel={() => setDeletePositionTarget(null)}
+      />
     </div>
   );
 }

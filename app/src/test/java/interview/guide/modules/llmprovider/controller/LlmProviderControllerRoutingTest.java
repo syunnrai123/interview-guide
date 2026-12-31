@@ -95,10 +95,16 @@ class LlmProviderControllerRoutingTest {
         .andExpect(status().isOk());
     mvc.perform(post(URI.create("/api/llm-provider/voice/asr/test")))
         .andExpect(status().isOk());
+    mvc.perform(post(URI.create("/api/llm-provider/voice/realtime/test")))
+        .andExpect(status().isOk());
+    mvc.perform(get(URI.create("/api/llm-provider/voice/realtime")))
+        .andExpect(status().isOk());
 
     verify(configService).reloadProviders();
     verify(configService).listProviders();
     verify(configService).testAsrConfig();
+    verify(configService).testRealtimeConfig();
+    verify(configService).getRealtimeConfig();
     verify(configService, times(0)).getProvider(any());
     verify(configService, times(0)).testProvider(any());
   }

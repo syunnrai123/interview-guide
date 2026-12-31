@@ -21,6 +21,7 @@ export interface TextSessionMeta {
   sourceType: string | null;
   knowledgeBaseId: number | null;
   interviewCategory?: string | null;
+  customPositionName?: string | null;
   createdAt: string;
   completedAt: string | null;
 }

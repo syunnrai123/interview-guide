@@ -40,6 +40,7 @@ export interface CreateInterviewRequest {
   difficulty?: string;
   customCategories?: CategoryDTO[];
   jdText?: string;
+  customPositionId?: number;
   requestId?: string;
 }
 

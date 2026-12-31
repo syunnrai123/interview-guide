@@ -38,6 +38,8 @@ public enum ErrorCode {
     INTERVIEW_NOT_COMPLETED(3007, "面试尚未完成"),
     INTERVIEW_ANSWER_SAVE_FAILED(3008, "面试答案保存失败"),
     INTERVIEW_QUESTION_INSUFFICIENT(3009, "符合条件的面试问题不足"),
+    CUSTOM_POSITION_NOT_FOUND(3010, "自定义职位不存在或已删除"),
+    CUSTOM_POSITION_LIMIT_EXCEEDED(3011, "自定义职位数量已达上限"),
     
     // ========== 存储模块错误 4xxx ==========
     STORAGE_UPLOAD_FAILED(4001, "文件上传失败"),
@@ -82,7 +84,9 @@ public enum ErrorCode {
     MODULE_NOT_FOUND(11008, "模块不存在"),
     VOICE_CONFIG_READ_FAILED(11009, "读取语音服务配置失败"),
     VOICE_CONFIG_WRITE_FAILED(11010, "写入语音服务配置失败"),
-    VOICE_CONFIG_TEST_FAILED(11011, "语音服务连通性测试失败");
+    VOICE_CONFIG_TEST_FAILED(11011, "语音服务连通性测试失败"),
+    VOICE_REALTIME_CONFIG_INVALID(11012, "全双工语音配置无效"),
+    VOICE_REALTIME_TOKEN_FAILED(11013, "全双工语音会话凭证获取失败");
 
     private final Integer code;
     private final String message;

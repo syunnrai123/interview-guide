@@ -3,6 +3,7 @@ package interview.guide.modules.voiceinterview.integration;
 import com.sun.net.httpserver.HttpServer;
 import interview.guide.common.ai.LlmProviderRegistry;
 import interview.guide.common.config.LlmProviderProperties;
+import interview.guide.common.exception.BusinessException;
 import interview.guide.modules.llmprovider.model.LlmProviderEntity;
 import interview.guide.modules.llmprovider.repository.LlmProviderRepository;
 import interview.guide.modules.llmprovider.service.ApiKeyEncryptionService;
@@ -11,6 +12,7 @@ import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
 import interview.guide.modules.voiceinterview.dto.CreateSessionRequest;
 import interview.guide.modules.voiceinterview.dto.SessionResponseDTO;
 import interview.guide.modules.voiceinterview.listener.VoiceEvaluateStreamProducer;
+import interview.guide.modules.voiceinterview.model.VoiceInterviewMode;
 import interview.guide.modules.voiceinterview.model.VoiceInterviewSessionEntity;
 import interview.guide.modules.voiceinterview.repository.VoiceInterviewSessionRepository;
 import interview.guide.modules.voiceinterview.service.VoiceInterviewService;
@@ -45,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -118,6 +121,42 @@ class VoiceInterviewIntegrationTest {
     void setUp() {
         // Clean up database
         sessionRepository.deleteAll();
+    }
+
+    @Nested
+    @DisplayName("面试模式")
+    class InterviewModeTests {
+
+        @Test
+        @DisplayName("全双工模式持久化并在会话响应中返回")
+        void persistsFullDuplexMode() {
+            CreateSessionRequest request = CreateSessionRequest.builder()
+                .skillId("java-backend")
+                .interviewMode("FULL_DUPLEX")
+                .build();
+
+            SessionResponseDTO response = voiceInterviewService.createSession(request, 1L);
+
+            assertEquals("FULL_DUPLEX", response.getInterviewMode());
+            VoiceInterviewSessionEntity saved =
+                sessionRepository.findById(response.getSessionId()).orElseThrow();
+            assertEquals(VoiceInterviewMode.FULL_DUPLEX, saved.getInterviewMode());
+        }
+
+        @Test
+        @DisplayName("默认创建半双工模式，非法模式被拒绝")
+        void defaultsToPipelineAndRejectsUnknownMode() {
+            SessionResponseDTO response = voiceInterviewService.createSession(
+                CreateSessionRequest.builder().skillId("java-backend").build(), 1L);
+            assertEquals("PIPELINE", response.getInterviewMode());
+
+            assertThrows(BusinessException.class, () -> voiceInterviewService.createSession(
+                CreateSessionRequest.builder()
+                    .skillId("java-backend")
+                    .interviewMode("UNKNOWN")
+                    .build(),
+                1L));
+        }
     }
 
     @Nested

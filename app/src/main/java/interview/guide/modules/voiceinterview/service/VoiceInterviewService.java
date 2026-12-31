@@ -12,6 +12,7 @@ import interview.guide.modules.voiceinterview.dto.SessionMetaDTO;
 import interview.guide.modules.voiceinterview.dto.SessionResponseDTO;
 import interview.guide.modules.voiceinterview.listener.VoiceEvaluateStreamProducer;
 import interview.guide.modules.voiceinterview.model.VoiceInterviewMessageEntity;
+import interview.guide.modules.voiceinterview.model.VoiceInterviewMode;
 import interview.guide.modules.voiceinterview.model.VoiceInterviewSessionEntity;
 import interview.guide.modules.voiceinterview.model.VoiceInterviewSessionStatus;
 import interview.guide.modules.voiceinterview.repository.VoiceInterviewEvaluationRepository;
@@ -29,6 +30,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -74,6 +76,10 @@ public class VoiceInterviewService {
         String effectiveLlmProvider = (request.getLlmProvider() != null && !request.getLlmProvider().isBlank())
             ? request.getLlmProvider()
             : null;
+        VoiceInterviewMode interviewMode = parseInterviewMode(request.getInterviewMode());
+        if (interviewMode == VoiceInterviewMode.FULL_DUPLEX) {
+            validateFullDuplexAvailable();
+        }
 
         VoiceInterviewSessionEntity session = VoiceInterviewSessionEntity.builder()
                 .userId(String.valueOf(userId))
@@ -87,6 +93,7 @@ public class VoiceInterviewService {
                 .projectEnabled(request.getProjectEnabled())
                 .hrEnabled(request.getHrEnabled())
                 .llmProvider(effectiveLlmProvider)
+                .interviewMode(interviewMode)
                 .plannedDuration(request.getPlannedDuration())
                 .currentPhase(determineFirstPhase(request))
                 .build();
@@ -94,10 +101,33 @@ public class VoiceInterviewService {
         VoiceInterviewSessionEntity saved = sessionRepository.save(session);
         cacheSession(saved);
 
-        log.info("Created voice interview session: {} with template: {}, phase: {}",
-                saved.getId(), effectiveSkillId, saved.getCurrentPhase());
+        log.info("Created voice interview session: {} with template: {}, phase: {}, mode: {}",
+                saved.getId(), effectiveSkillId, saved.getCurrentPhase(), interviewMode);
 
         return buildSessionResponse(saved);
+    }
+
+    private VoiceInterviewMode parseInterviewMode(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return VoiceInterviewMode.PIPELINE;
+        }
+        String normalized = raw.trim().toUpperCase(Locale.ROOT);
+        return switch (normalized) {
+            case "PIPELINE", "HALF_DUPLEX", "HALF-DUPLEX" -> VoiceInterviewMode.PIPELINE;
+            case "FULL_DUPLEX", "FULL-DUPLEX", "REALTIME" -> VoiceInterviewMode.FULL_DUPLEX;
+            default -> throw new BusinessException(ErrorCode.BAD_REQUEST,
+                "不支持的语音面试模式: " + raw);
+        };
+    }
+
+    private void validateFullDuplexAvailable() {
+        VoiceInterviewProperties.RealtimeConfig realtime = properties.getRealtime();
+        if (realtime == null || !realtime.isEnabled()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "全双工语音模式未启用");
+        }
+        if (realtime.getApiKey() == null || realtime.getApiKey().isBlank()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "尚未配置全双工语音 API Key");
+        }
     }
 
     /**
@@ -474,6 +504,7 @@ public class VoiceInterviewService {
                 .messageCount(countDialogueMessages(session.getId()))
                 .evaluateStatus(session.getEvaluateStatus() != null ? session.getEvaluateStatus().name() : null)
                 .evaluateError(session.getEvaluateError())
+                .interviewMode(resolveInterviewModeName(session))
                 .build())
             .collect(Collectors.toList());
     }
@@ -614,7 +645,14 @@ public class VoiceInterviewService {
                 .startTime(session.getStartTime())
                 .plannedDuration(session.getPlannedDuration())
                 .webSocketUrl(String.format("/ws/voice-interview/%d", session.getId()))
+                .interviewMode(resolveInterviewModeName(session))
                 .build();
+    }
+
+    private String resolveInterviewModeName(VoiceInterviewSessionEntity session) {
+        return session.getInterviewMode() != null
+            ? session.getInterviewMode().name()
+            : VoiceInterviewMode.PIPELINE.name();
     }
 
     /**

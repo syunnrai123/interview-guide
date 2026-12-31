@@ -52,9 +52,11 @@ public class InterviewPersistenceService {
                                               List<InterviewQuestionDTO> questions,
                                               String llmProvider,
                                               String skillId,
-                                              String difficulty) {
-        return saveSession(userId, sessionId, resumeId, totalQuestions, questions, llmProvider, skillId, difficulty,
-            "NORMAL", null, null);
+                                              String difficulty,
+                                              Long customPositionId,
+                                              String customPositionName) {
+        return saveSessionInternal(userId, sessionId, resumeId, totalQuestions, questions, llmProvider,
+            skillId, difficulty, "NORMAL", null, null, customPositionId, customPositionName, null);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -68,7 +70,7 @@ public class InterviewPersistenceService {
                                               Long knowledgeBaseId,
                                               String interviewCategory) {
         return saveSessionInternal(userId, sessionId, resumeId, totalQuestions, questions, llmProvider,
-            skillId, difficulty, sourceType, knowledgeBaseId, interviewCategory, null);
+            skillId, difficulty, sourceType, knowledgeBaseId, interviewCategory, null, null, null);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -78,9 +80,11 @@ public class InterviewPersistenceService {
                                                         String llmProvider,
                                                         String skillId,
                                                         String difficulty,
+                                                        Long customPositionId,
+                                                        String customPositionName,
                                                         String requestId) {
         return saveSessionInternal(userId, sessionId, resumeId, totalQuestions, questions, llmProvider,
-            skillId, difficulty, "NORMAL", null, null, requestId);
+            skillId, difficulty, "NORMAL", null, null, customPositionId, customPositionName, requestId);
     }
 
     private InterviewSessionEntity saveSessionInternal(Long userId, String sessionId, Long resumeId,
@@ -92,6 +96,8 @@ public class InterviewPersistenceService {
                                                        String sourceType,
                                                        Long knowledgeBaseId,
                                                        String interviewCategory,
+                                                       Long customPositionId,
+                                                       String customPositionName,
                                                        String requestId) {
         try {
             InterviewSessionEntity session = new InterviewSessionEntity();
@@ -108,6 +114,8 @@ public class InterviewPersistenceService {
             session.setSourceType(sourceType != null ? sourceType : "NORMAL");
             session.setKnowledgeBaseId(knowledgeBaseId);
             session.setInterviewCategory(interviewCategory);
+            session.setCustomPositionId(customPositionId);
+            session.setCustomPositionName(customPositionName);
 
             // 简历可选：有 resumeId 则关联简历
             if (resumeId != null) {

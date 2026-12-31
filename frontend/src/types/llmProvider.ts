@@ -103,3 +103,29 @@ export interface TtsConfigRequest {
   voice?: string;
   speed?: number;
 }
+
+export interface RealtimeConfig {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  maskedApiKey: string;
+  voice: string;
+  transcriptionModel: string;
+  language: string;
+  turnDetectionType: string;
+  turnDetectionThreshold: number;
+  turnDetectionSilenceDurationMs: number;
+}
+
+export interface RealtimeConfigRequest {
+  enabled?: boolean;
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string;
+  voice?: string;
+  transcriptionModel?: string;
+  language?: string;
+  turnDetectionType?: string;
+  turnDetectionThreshold?: number;
+  turnDetectionSilenceDurationMs?: number;
+}

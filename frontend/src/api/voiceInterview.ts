@@ -3,6 +3,9 @@ import { buildVoiceWebSocketUrl } from '../utils/voiceWebSocketUrl';
 
 // ========== 类型定义 ==========
 
+/** 语音面试模式：PIPELINE=半双工（ASR→LLM→TTS）；FULL_DUPLEX=全双工（OpenAI Realtime WebRTC 直连） */
+export type VoiceInterviewMode = 'PIPELINE' | 'FULL_DUPLEX';
+
 export interface CreateSessionRequest {
   roleType?: string;
   skillId: string;
@@ -15,6 +18,7 @@ export interface CreateSessionRequest {
   hrEnabled?: boolean;
   plannedDuration?: number;
   llmProvider?: string;
+  interviewMode?: VoiceInterviewMode;
 }
 
 export interface SessionResponse {
@@ -25,6 +29,15 @@ export interface SessionResponse {
   startTime: string;
   plannedDuration: number;
   webSocketUrl: string;
+  interviewMode?: VoiceInterviewMode;
+}
+
+export interface RealtimeTokenResponse {
+  clientSecret: string;
+  expiresAt?: number | null;
+  model?: string;
+  voice?: string;
+  callsUrl: string;
 }
 
 export interface InterviewMessage {
@@ -83,6 +96,7 @@ export interface SessionMeta {
   messageCount: number;
   evaluateStatus?: string;
   evaluateError?: string;
+  interviewMode?: VoiceInterviewMode;
 }
 
 // WebSocket 消息类型
@@ -152,7 +166,7 @@ export interface WebSocketEventHandlers {
   onError?: (error: Event) => void;
 }
 
-// ========== API 函数 ==========
+  // ========== API 函数 ==========
 
 export const voiceInterviewApi = {
   /**
@@ -160,6 +174,29 @@ export const voiceInterviewApi = {
    */
   async createSession(data: CreateSessionRequest): Promise<SessionResponse> {
     return request.post<SessionResponse>('/api/voice-interview/sessions', data);
+  },
+
+  /**
+   * 全双工模式：获取 OpenAI Realtime 临时凭证（长期 API Key 不出服务端）
+   */
+  async createRealtimeToken(sessionId: number): Promise<RealtimeTokenResponse> {
+    return request.post<RealtimeTokenResponse>(
+      `/api/voice-interview/sessions/${sessionId}/realtime-token`
+    );
+  },
+
+  /**
+   * 全双工模式：保存一轮对话文本（供历史记录与统一评估使用）
+   */
+  async saveMessage(
+    sessionId: number,
+    userText: string | undefined,
+    aiText: string
+  ): Promise<void> {
+    return request.post<void>(
+      `/api/voice-interview/sessions/${sessionId}/messages`,
+      { userText, aiText }
+    );
   },
 
   /**

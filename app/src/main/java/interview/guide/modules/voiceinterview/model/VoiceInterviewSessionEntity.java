@@ -62,6 +62,11 @@ public class VoiceInterviewSessionEntity {
     @Builder.Default
     private String llmProvider = "dashscope";
 
+    @Column(name = "interview_mode", length = 32)
+    @Enumerated(EnumType.STRING)
+    @Builder.Default
+    private VoiceInterviewMode interviewMode = VoiceInterviewMode.PIPELINE;
+
     @Column(name = "current_phase")
     @Enumerated(EnumType.STRING)
     private InterviewPhase currentPhase;

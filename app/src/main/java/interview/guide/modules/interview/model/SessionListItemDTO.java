@@ -21,6 +21,7 @@ public record SessionListItemDTO(
     String sourceType,
     Long knowledgeBaseId,
     String interviewCategory,
+    String customPositionName,
     LocalDateTime createdAt,
     LocalDateTime completedAt
 ) {
@@ -38,6 +39,7 @@ public record SessionListItemDTO(
             e.getSourceType(),
             e.getKnowledgeBaseId(),
             e.getInterviewCategory(),
+            e.getCustomPositionName(),
             e.getCreatedAt(),
             e.getCompletedAt()
         );

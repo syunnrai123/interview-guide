@@ -27,6 +27,7 @@ public class VoiceInterviewProperties {
     private AudioConfig audio = new AudioConfig();
     private AsrConfig asr = new AsrConfig();
     private OpenAiTtsConfig tts = new OpenAiTtsConfig();
+    private RealtimeConfig realtime = new RealtimeConfig();
     private OpeningConfig opening = new OpeningConfig();
     @Valid
     private ContextCompressionConfig contextCompression = new ContextCompressionConfig();
@@ -136,6 +137,26 @@ public class VoiceInterviewProperties {
         private String apiKey;
         private String voice = "alloy";
         private float speed = 1.0f;
+    }
+
+    /**
+     * OpenAI Realtime 兼容协议全双工语音配置。
+     * 后端只用服务端 API Key 调 /v1/realtime/client_secrets 签发临时凭证，
+     * 浏览器拿到临时凭证后通过 WebRTC 直连上游，音频不经过后端。
+     */
+    @Data
+    public static class RealtimeConfig {
+        private boolean enabled = true;
+        private String baseUrl = "https://api.openai.com";
+        private String model = "gpt-realtime";
+        private String apiKey;
+        private String voice = "alloy";
+        private String transcriptionModel = "gpt-4o-transcribe";
+        private String language = "zh";
+        private String turnDetectionType = "server_vad";
+        private float turnDetectionThreshold = 0.5f;
+        private int turnDetectionPrefixPaddingMs = 300;
+        private int turnDetectionSilenceDurationMs = 500;
     }
 
     @Data
