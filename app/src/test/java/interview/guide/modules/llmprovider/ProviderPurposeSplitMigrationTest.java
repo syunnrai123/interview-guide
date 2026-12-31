@@ -57,9 +57,10 @@ class ProviderPurposeSplitMigrationTest {
     // 写入触发器要求 metadata 里的 profile 与当前默认向量服务一致
     String profile = "{\"provider\":\"dashscope\",\"endpoint\":\"https://dashscope.example/v1\","
         + "\"model\":\"qwen3.7-text-embedding\",\"dimensions\":1024}";
+    // metadata 列是 json，字符串参数必须显式 ::json，否则 PG 报 varchar 不能隐式转 json
     jdbc.update("""
         INSERT INTO vector_store(content,metadata,embedding)
-        VALUES ('chunk', ?, array_fill(0.1::real, array[1024])::vector)
+        VALUES ('chunk', ?::json, array_fill(0.1::real, array[1024])::vector)
         """, "{\"embedding_profile\":" + profile + "}");
     jdbc.update("""
         INSERT INTO embedding_index_copy(profile,chunk_id,embedding)
