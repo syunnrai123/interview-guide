@@ -36,6 +36,7 @@ class ProviderPurposeSplitMigrationTest {
     Flyway.configure().dataSource(source).target("20261230").load().migrate();
     JdbcTemplate jdbc = new JdbcTemplate(source);
 
+    // 此时 V20261231 尚未执行，model 列仍是 NOT NULL，准备数据必须给每条记录的 model 赋值
     jdbc.update("""
         INSERT INTO llm_provider_config
           (id,base_url,api_key_ciphertext,api_key_nonce,model,embedding_model,embedding_dimensions,
@@ -45,7 +46,7 @@ class ProviderPurposeSplitMigrationTest {
            'qwen3.7-text-embedding',1024,true,true,true,now(),now()),
           ('kimi','https://kimi.example/v1','ct-kimi','nonce-kimi','kimi-k3.1-pro',NULL,NULL,false,true,true,now(),now()),
           ('dual','https://dual.example/v1','ct-dual','nonce-dual','chat-d','emb-d',1024,true,true,false,now(),now()),
-          ('dual-embedding','https://dual.example/v1','ct-other','nonce-other',NULL,'emb-d',1024,true,true,false,now(),now())
+          ('dual-embedding','https://dual.example/v1','ct-other','nonce-other','chat-other',NULL,NULL,false,true,false,now(),now())
         """);
     jdbc.update("""
         INSERT INTO llm_global_setting
@@ -89,14 +90,22 @@ class ProviderPurposeSplitMigrationTest {
     assertThat(jdbc.queryForObject(
         "SELECT model FROM llm_provider_config WHERE id = 'kimi'", String.class)).isEqualTo("kimi-k3.1-pro");
 
-    // 目标 ID 已存在时不拆分，也不覆盖用户自建的记录
+    // 目标 ID 已被用户自建记录占用时不拆分：dual 保持原样，dual-embedding 也不会被当作拆分副本改写
     Map<String, Object> dual = jdbc.queryForMap(
-        "SELECT model, embedding_model FROM llm_provider_config WHERE id = 'dual'");
+        "SELECT model, embedding_model, supports_embedding FROM llm_provider_config WHERE id = 'dual'");
     assertThat(dual.get("model")).isEqualTo("chat-d");
     assertThat(dual.get("embedding_model")).isEqualTo("emb-d");
-    assertThat(jdbc.queryForObject("""
-        SELECT api_key_ciphertext FROM llm_provider_config WHERE id = 'dual-embedding'
-        """, String.class)).isEqualTo("ct-other");
+    assertThat(dual.get("supports_embedding")).isEqualTo(Boolean.TRUE);
+    Map<String, Object> occupied = jdbc.queryForMap("""
+        SELECT model, embedding_model, supports_embedding, api_key_ciphertext
+        FROM llm_provider_config WHERE id = 'dual-embedding'
+        """);
+    assertThat(occupied.get("model")).isEqualTo("chat-other");
+    assertThat(occupied.get("embedding_model")).isNull();
+    assertThat(occupied.get("supports_embedding")).isEqualTo(Boolean.FALSE);
+    assertThat(occupied.get("api_key_ciphertext")).isEqualTo("ct-other");
+    assertThat(jdbc.queryForObject(
+        "SELECT count(*) FROM llm_provider_config WHERE id LIKE 'dual%'", Integer.class)).isEqualTo(2);
 
     assertThat(jdbc.queryForObject(
         "SELECT default_chat_provider_id FROM llm_global_setting WHERE id = 1", String.class)).isEqualTo("dashscope");

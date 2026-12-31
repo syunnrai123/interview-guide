@@ -69,6 +69,10 @@ class EmbeddingIndexRebuildIntegrationTest {
         """;
     jdbc.update(invalidCopy);
     Flyway.configure().dataSource(source).load().migrate();
+    // V20261231 把同时带聊天与向量模型的记录拆成单用途记录，向量侧 ID 追加 -embedding：
+    // 默认向量服务由 old 变为 old-embedding，后续切换目标也必须是 new-embedding
+    String current = "old-embedding";
+    String target = "new-embedding";
     assertThat(jdbc.queryForObject("SELECT count(*) FROM embedding_index_copy", Integer.class)).isZero();
     assertThatThrownBy(() -> jdbc.update(invalidCopy)).isInstanceOf(DataAccessException.class)
         .hasMessageContaining("embedding_index_copy_nonzero");
@@ -76,7 +80,7 @@ class EmbeddingIndexRebuildIntegrationTest {
     String metadata = jdbc.queryForObject("SELECT metadata::text FROM vector_store", String.class);
     var registry = mock(LlmProviderRegistry.class);
     var model = mock(EmbeddingModel.class);
-    when(registry.getEmbeddingModel("new")).thenReturn(model);
+    when(registry.getEmbeddingModel(target)).thenReturn(model);
     float[] nonFinite = newVector.clone();
     nonFinite[12] = Float.NaN;
     when(model.embed(anyList())).thenReturn(List.of(new float[1024]), List.of(nonFinite),
@@ -92,13 +96,13 @@ class EmbeddingIndexRebuildIntegrationTest {
     String selected = "SELECT default_embedding_provider_id FROM llm_global_setting";
     String request = "UPDATE llm_global_setting SET pending_embedding_provider=?, embedding_rebuild_failed=false";
     for (int attempt = 0; attempt < 3; attempt++) {
-      jdbc.update(request, "new");
+      jdbc.update(request, target);
       worker.rebuildBatch();
       assertThat(jdbc.queryForObject("SELECT embedding_rebuild_failed FROM llm_global_setting", Boolean.class)).isTrue();
-      assertThat(jdbc.queryForObject(selected, String.class)).isEqualTo("old");
+      assertThat(jdbc.queryForObject(selected, String.class)).isEqualTo(current);
       assertThat(jdbc.queryForObject("SELECT count(*) FROM embedding_index_copy", Integer.class)).isZero();
     }
-    jdbc.update(request, "new");
+    jdbc.update(request, target);
 
     var expired = indexes.claim(UUID.randomUUID());
     assertThat(indexes.claim(UUID.randomUUID())).isNull();
@@ -109,25 +113,25 @@ class EmbeddingIndexRebuildIntegrationTest {
     var oldModel = mock(EmbeddingModel.class);
     when(oldModel.embed(anyList(), any(), any())).thenReturn(List.of(oldVector));
     when(registry.getDefaultEmbeddingTarget()).thenReturn(new LlmProviderRegistry.EmbeddingTarget(
-        Map.of("provider", "old", "model", "old", "dimensions", 1024, "endpoint", "https://example.invalid"), oldModel));
+        Map.of("provider", current, "model", "old", "dimensions", 1024, "endpoint", "https://example.invalid"), oldModel));
     var store = PgVectorStore.builder(jdbc, new LlmEmbeddingConfig().embeddingModel(registry))
         .dimensions(1024).initializeSchema(false).build();
     store.add(List.of(new Document("second", Map.of("kb_id", "1"))));
     worker.rebuildBatch();
-    assertThat(jdbc.queryForObject(selected, String.class)).isEqualTo("old");
+    assertThat(jdbc.queryForObject(selected, String.class)).isEqualTo(current);
     worker.rebuildBatch();
-    assertThat(jdbc.queryForObject(selected, String.class)).isEqualTo("new");
+    assertThat(jdbc.queryForObject(selected, String.class)).isEqualTo(target);
     assertThat(jdbc.queryForList("SELECT (embedding::real[])[2] FROM vector_store", Float.class))
         .containsExactly(1f, 1f);
     assertThatThrownBy(() -> jdbc.update(insert, "stale", metadata, Arrays.toString(oldVector)))
         .isInstanceOf(DataAccessException.class).hasMessageContaining("profile changed");
 
-    jdbc.update(request, "old");
+    jdbc.update(request, current);
     worker.rebuildBatch();
-    assertThat(jdbc.queryForObject(selected, String.class)).isEqualTo("old");
+    assertThat(jdbc.queryForObject(selected, String.class)).isEqualTo(current);
     assertThat(jdbc.queryForList("SELECT (embedding::real[])[1] FROM vector_store", Float.class))
         .containsExactly(1f, 1f);
     assertThat(jdbc.queryForObject("SELECT embedding_epoch FROM llm_global_setting", Long.class)).isEqualTo(2);
-    verify(registry, never()).getEmbeddingModel("old");
+    verify(registry, never()).getEmbeddingModel(current);
   }
 }
