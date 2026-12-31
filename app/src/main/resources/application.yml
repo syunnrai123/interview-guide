@@ -340,6 +340,22 @@ app:
       voice: alloy
       speed: 1.0
 
+    # OpenAI Realtime 兼容协议全双工语音（后端签发临时凭证，浏览器 WebRTC 直连上游）
+    realtime:
+      enabled: ${APP_VOICE_REALTIME_ENABLED:true}
+      base-url: ${PROVIDER_OPENAI_AUDIO_BASE_URL:https://api.openai.com}
+      model: ${APP_VOICE_REALTIME_MODEL:gpt-realtime}
+      api-key: ${PROVIDER_OPENAI_AUDIO_API_KEY:}
+      voice: ${APP_VOICE_REALTIME_VOICE:alloy}
+      # 用户语音转写模型（用于全双工模式下的用户实时字幕与对话落库）
+      transcription-model: ${APP_VOICE_REALTIME_TRANSCRIPTION_MODEL:gpt-4o-transcribe}
+      language: ${APP_VOICE_REALTIME_LANGUAGE:zh}
+      turn-detection-type: ${APP_VOICE_REALTIME_TURN_DETECTION_TYPE:server_vad}
+      turn-detection-threshold: ${APP_VOICE_REALTIME_TURN_DETECTION_THRESHOLD:0.5}
+      turn-detection-prefix-padding-ms: ${APP_VOICE_REALTIME_PREFIX_PADDING_MS:300}
+      # 静音多久判为一句结束（毫秒）
+      turn-detection-silence-duration-ms: ${APP_VOICE_REALTIME_SILENCE_MS:500}
+
     # 用户说完一小段 STT 定稿后，再等多久（毫秒）才触发面试官回复；需大于 VAD 静音阈值以确保用户继续说话时 partials 能取消
     user-utterance-debounce-ms: ${APP_VOICE_USER_UTTERANCE_DEBOUNCE_MS:2500}
     # 触发提交前要求的最小静音时长（毫秒），从最后一次 STT 活动（含 partial）算起

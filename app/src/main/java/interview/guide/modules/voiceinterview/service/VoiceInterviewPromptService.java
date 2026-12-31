@@ -3,11 +3,20 @@ package interview.guide.modules.voiceinterview.service;
 import interview.guide.common.ai.PromptSanitizer;
 import interview.guide.common.ai.PromptSecurityConstants;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Pattern;
 
 @Service
 @Slf4j
 public class VoiceInterviewPromptService {
+
+    private static final Pattern SKILL_ID_PATTERN = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
+    private static final Pattern FRONT_MATTER_PATTERN =
+        Pattern.compile("(?s)^---\\s*\\n.*?\\n---\\s*\\n?");
 
     private final PromptSanitizer promptSanitizer;
 
@@ -50,5 +59,57 @@ public class VoiceInterviewPromptService {
 
         prompt.append(PromptSecurityConstants.ANTI_INJECTION_INSTRUCTION);
         return prompt.toString();
+    }
+
+    /**
+     * 全双工 Realtime 会话指令：直接内联 SKILL.md 角色设定（Realtime 会话没有 Skill 工具），
+     * 并附带输出约束、自定义 JD 与简历内容。
+     */
+    public String generateRealtimeSystemPrompt(String skillId, String resumeText, String customJdText) {
+        StringBuilder prompt = new StringBuilder();
+
+        String skillBody = loadSkillBody(skillId);
+        if (skillBody != null && !skillBody.isBlank()) {
+            prompt.append(skillBody);
+        } else if (skillId != null && SKILL_ID_PATTERN.matcher(skillId).matches()) {
+            prompt.append("你是一位 ").append(skillId).append(" 方向的面试官。");
+        } else {
+            prompt.append("你是一位技术面试官。");
+        }
+        prompt.append("\n\n").append(VOICE_RESPONSE_CONSTRAINTS);
+
+        if (customJdText != null && !customJdText.isBlank()) {
+            String safeJd = promptSanitizer.sanitize(customJdText);
+            prompt.append("\n\n【目标岗位 JD】\n")
+                .append(promptSanitizer.wrapWithDelimiters("jd", safeJd));
+        }
+
+        if (resumeText != null && !resumeText.isEmpty()) {
+            String safeResume = promptSanitizer.sanitize(resumeText);
+            prompt.append("\n\n【实时语音面试 - 候选人简历内容】\n")
+                .append("你已查阅过候选人简历。首轮仅用一句话说明已查阅，并立即进入首个问题。\n\n")
+                .append("【简历解析文本】\n")
+                .append(promptSanitizer.wrapWithDelimiters("resume", safeResume));
+        }
+
+        prompt.append(PromptSecurityConstants.ANTI_INJECTION_INSTRUCTION);
+        return prompt.toString();
+    }
+
+    private String loadSkillBody(String skillId) {
+        if (skillId == null || !SKILL_ID_PATTERN.matcher(skillId).matches()) {
+            return null;
+        }
+        ClassPathResource resource = new ClassPathResource("skills/" + skillId + "/SKILL.md");
+        if (!resource.exists()) {
+            return null;
+        }
+        try {
+            String content = new String(resource.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            return FRONT_MATTER_PATTERN.matcher(content).replaceFirst("").trim();
+        } catch (IOException e) {
+            log.warn("读取 Skill 文件失败: skillId={}, error={}", skillId, e.getMessage());
+            return null;
+        }
     }
 }

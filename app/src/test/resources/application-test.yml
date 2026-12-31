@@ -130,6 +130,15 @@ app:
     tts:
       default-voice: siyue
 
+    realtime:
+      enabled: true
+      base-url: http://127.0.0.1:1
+      model: gpt-realtime
+      api-key: test-api-key
+      voice: alloy
+      transcription-model: gpt-4o-transcribe
+      language: zh
+
     qwen:
       asr:
         url: wss://dashscope.aliyuncs.com/api-ws/v1/realtime

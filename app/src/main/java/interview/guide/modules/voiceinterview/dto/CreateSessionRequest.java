@@ -28,4 +28,7 @@ public class CreateSessionRequest {
     private Integer plannedDuration = 30;
 
     private String llmProvider;
+
+    /** 语音面试模式：PIPELINE（默认，半双工 ASR→LLM→TTS）或 FULL_DUPLEX（全双工 WebRTC） */
+    private String interviewMode;
 }

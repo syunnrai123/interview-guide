@@ -87,6 +87,7 @@ export default function Layout({ authEnabled = false, session = null, onLogout }
     const params = new URLSearchParams({
       skillId: config.skillId,
       difficulty: config.difficulty,
+      interviewMode: config.interviewMode ?? 'PIPELINE',
     });
     navigate(`/voice-interview?${params.toString()}`, {
       state: {
@@ -99,6 +100,7 @@ export default function Layout({ authEnabled = false, session = null, onLogout }
           plannedDuration: config.plannedDuration,
           resumeId: config.resumeId,
           llmProvider: config.llmProvider,
+          interviewMode: config.interviewMode ?? 'PIPELINE',
         },
       },
     });

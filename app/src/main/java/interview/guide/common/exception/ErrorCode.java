@@ -82,7 +82,9 @@ public enum ErrorCode {
     MODULE_NOT_FOUND(11008, "模块不存在"),
     VOICE_CONFIG_READ_FAILED(11009, "读取语音服务配置失败"),
     VOICE_CONFIG_WRITE_FAILED(11010, "写入语音服务配置失败"),
-    VOICE_CONFIG_TEST_FAILED(11011, "语音服务连通性测试失败");
+    VOICE_CONFIG_TEST_FAILED(11011, "语音服务连通性测试失败"),
+    VOICE_REALTIME_CONFIG_INVALID(11012, "全双工语音配置无效"),
+    VOICE_REALTIME_TOKEN_FAILED(11013, "全双工语音会话凭证获取失败");
 
     private final Integer code;
     private final String message;

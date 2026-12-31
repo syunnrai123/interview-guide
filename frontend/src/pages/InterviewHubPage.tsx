@@ -114,7 +114,11 @@ export default function InterviewHubPage() {
         },
       });
     } else {
-      const params = new URLSearchParams({ skillId: config.skillId, difficulty: config.difficulty });
+      const params = new URLSearchParams({
+        skillId: config.skillId,
+        difficulty: config.difficulty,
+        interviewMode: config.voiceMode,
+      });
       navigate(`/voice-interview?${params.toString()}`, {
         state: {
           voiceConfig: {
@@ -126,6 +130,7 @@ export default function InterviewHubPage() {
             plannedDuration: config.plannedDuration,
             resumeId: config.resumeId,
             llmProvider: config.llmProvider,
+            interviewMode: config.voiceMode,
           },
         },
       });
@@ -412,29 +417,64 @@ export default function InterviewHubPage() {
                   </div>
                 )}
 
-                {/* 语音面试 - 时长 */}
+                {/* 语音面试 - 交互模式与时长 */}
                 {config.mode === 'voice' && (
-                  <div className="bg-slate-50/80 dark:bg-slate-900/50 rounded-xl p-4 border border-slate-200 dark:border-slate-700">
-                    <div className="flex items-center justify-between mb-3">
-                      <p className="font-semibold text-sm text-slate-900 dark:text-white">计划面试时长</p>
-                      <div className="text-2xl font-bold tabular-nums text-primary-600 dark:text-primary-400">
-                        {config.plannedDuration}
-                        <span className="text-xs font-normal text-slate-400 ml-0.5">min</span>
+                  <div className="bg-slate-50/80 dark:bg-slate-900/50 rounded-xl p-4 border border-slate-200 dark:border-slate-700 space-y-4">
+                    <div>
+                      <p className="font-semibold text-sm text-slate-900 dark:text-white mb-2">语音交互模式</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {([
+                          {
+                            value: 'FULL_DUPLEX' as const,
+                            label: '全双工（实时打断）',
+                            desc: 'WebRTC 直连 Realtime 模型，开口即可打断',
+                          },
+                          {
+                            value: 'PIPELINE' as const,
+                            label: '半双工（手动提交）',
+                            desc: 'ASR + LLM + TTS，说完手动提交',
+                          },
+                        ]).map(opt => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => config.setVoiceMode(opt.value)}
+                            className={`p-3 rounded-xl border-2 text-left transition-all duration-200 ${
+                              config.voiceMode === opt.value
+                                ? 'border-primary-500 bg-primary-50/80 dark:bg-primary-900/20'
+                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600'
+                            }`}
+                          >
+                            <p className={`text-xs font-semibold ${config.voiceMode === opt.value ? 'text-primary-700 dark:text-primary-300' : 'text-slate-700 dark:text-slate-300'}`}>
+                              {opt.label}
+                            </p>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">{opt.desc}</p>
+                          </button>
+                        ))}
                       </div>
                     </div>
-                    <input
-                      type="range"
-                      min="15"
-                      max="60"
-                      step="5"
-                      value={config.plannedDuration}
-                      onChange={e => config.setPlannedDuration(parseInt(e.target.value))}
-                      className="w-full h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer
-                        [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4
-                        [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full
-                        [&::-webkit-slider-thumb]:bg-primary-500 [&::-webkit-slider-thumb]:cursor-pointer
-                        [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:shadow-primary-500/30"
-                    />
+                    <div>
+                      <div className="flex items-center justify-between mb-3">
+                        <p className="font-semibold text-sm text-slate-900 dark:text-white">计划面试时长</p>
+                        <div className="text-2xl font-bold tabular-nums text-primary-600 dark:text-primary-400">
+                          {config.plannedDuration}
+                          <span className="text-xs font-normal text-slate-400 ml-0.5">min</span>
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min="15"
+                        max="60"
+                        step="5"
+                        value={config.plannedDuration}
+                        onChange={e => config.setPlannedDuration(parseInt(e.target.value))}
+                        className="w-full h-2 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer
+                          [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4
+                          [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full
+                          [&::-webkit-slider-thumb]:bg-primary-500 [&::-webkit-slider-thumb]:cursor-pointer
+                          [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:shadow-primary-500/30"
+                      />
+                    </div>
                   </div>
                 )}
               </motion.div>

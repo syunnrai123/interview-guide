@@ -1,19 +1,27 @@
 package interview.guide.modules.voiceinterview.controller;
 
+import interview.guide.common.annotation.RateLimit;
+import interview.guide.common.exception.BusinessException;
+import interview.guide.common.exception.ErrorCode;
 import interview.guide.common.model.AsyncTaskStatus;
 import interview.guide.common.result.Result;
 import interview.guide.modules.auth.model.AccountPrincipal;
 import interview.guide.modules.resume.service.ResumePersistenceService;
 import interview.guide.modules.voiceinterview.dto.CreateSessionRequest;
+import interview.guide.modules.voiceinterview.dto.RealtimeTokenDTO;
+import interview.guide.modules.voiceinterview.dto.SaveMessageRequest;
 import interview.guide.modules.voiceinterview.dto.SessionMetaDTO;
 import interview.guide.modules.voiceinterview.dto.SessionResponseDTO;
 import interview.guide.modules.voiceinterview.dto.VoiceEvaluationDetailDTO;
 import interview.guide.modules.voiceinterview.dto.VoiceEvaluationStatusDTO;
 import interview.guide.modules.voiceinterview.listener.VoiceEvaluateStreamProducer;
 import interview.guide.modules.voiceinterview.dto.VoiceInterviewMessageDTO;
+import interview.guide.modules.voiceinterview.model.VoiceInterviewMode;
 import interview.guide.modules.voiceinterview.model.VoiceInterviewSessionEntity;
+import interview.guide.modules.voiceinterview.service.RealtimeTokenService;
 import interview.guide.modules.voiceinterview.service.VoiceInterviewEvaluationService;
 import interview.guide.modules.voiceinterview.service.VoiceInterviewService;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,6 +60,7 @@ public class VoiceInterviewController {
     private final VoiceInterviewEvaluationService evaluationService;
     private final VoiceEvaluateStreamProducer voiceEvaluateStreamProducer;
     private final ResumePersistenceService resumes;
+    private final RealtimeTokenService realtimeTokenService;
 
     /**
      * Create a new voice interview session
@@ -162,6 +171,44 @@ public class VoiceInterviewController {
         List<VoiceInterviewMessageDTO> messages =
                 voiceInterviewService.getConversationHistoryDTO(sessionId.toString());
         return Result.success(messages);
+    }
+
+    /**
+     * 全双工模式：签发 OpenAI Realtime 临时凭证（浏览器拿它通过 WebRTC 直连上游，
+     * 长期 API Key 不出服务端）
+     */
+    @PostMapping("/sessions/{sessionId}/realtime-token")
+    @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 20)
+    @RateLimit(dimension = RateLimit.Dimension.IP, count = 10)
+    public Result<RealtimeTokenDTO> createRealtimeToken(
+        @AuthenticationPrincipal AccountPrincipal account,
+        @PathVariable Long sessionId,
+        HttpServletResponse response) {
+        if (response != null) {
+            response.setHeader("Cache-Control", "no-store");
+        }
+        RealtimeTokenDTO token = realtimeTokenService.createToken(account.getUserId(), sessionId);
+        return Result.success(token);
+    }
+
+    /**
+     * 全双工模式：保存一轮对话文本（AI 侧从 Realtime 事件流汇总后提交）
+     */
+    @PostMapping("/sessions/{sessionId}/messages")
+    public Result<Void> saveMessage(
+        @AuthenticationPrincipal AccountPrincipal account,
+        @PathVariable Long sessionId,
+        @RequestBody SaveMessageRequest request) {
+        VoiceInterviewSessionEntity session =
+            voiceInterviewService.requireOwnedSession(account.getUserId(), sessionId);
+        if (session.getInterviewMode() != VoiceInterviewMode.FULL_DUPLEX) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "仅全双工语音模式支持直接保存对话消息");
+        }
+        if (request == null || request.aiText() == null || request.aiText().isBlank()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "AI 回复内容不能为空");
+        }
+        voiceInterviewService.saveMessage(sessionId.toString(), request.userText(), request.aiText());
+        return Result.success();
     }
 
     /**

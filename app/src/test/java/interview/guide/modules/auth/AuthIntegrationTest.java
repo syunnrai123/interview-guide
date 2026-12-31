@@ -41,6 +41,7 @@ import interview.guide.modules.resume.service.ResumePersistenceService;
 import interview.guide.modules.resume.service.ResumeUploadService;
 import interview.guide.modules.voiceinterview.controller.VoiceInterviewController;
 import interview.guide.modules.voiceinterview.listener.VoiceEvaluateStreamProducer;
+import interview.guide.modules.voiceinterview.service.RealtimeTokenService;
 import interview.guide.modules.voiceinterview.service.VoiceInterviewEvaluationService;
 import interview.guide.modules.voiceinterview.service.VoiceInterviewService;
 import jakarta.persistence.EntityManagerFactory;
@@ -905,6 +906,11 @@ class AuthIntegrationTest {
     @Bean
     VoiceEvaluateStreamProducer voiceEvaluateStreamProducer() {
       return mock(VoiceEvaluateStreamProducer.class);
+    }
+
+    @Bean
+    RealtimeTokenService realtimeTokenService() {
+      return mock(RealtimeTokenService.class);
     }
 
     @Bean

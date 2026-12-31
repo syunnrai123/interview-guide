@@ -10,6 +10,8 @@ import type {
   TtsConfig,
   AsrConfigRequest,
   TtsConfigRequest,
+  RealtimeConfig,
+  RealtimeConfigRequest,
 } from '../types/llmProvider';
 
 // Provider ID 允许含斜杠（如 BAAI/bge-m3），拼进路径前必须编码
@@ -61,4 +63,14 @@ export const llmProviderApi = {
 
   testAsr: () =>
     request.post<ProviderTestResult>('/api/llm-provider/voice/asr/test'),
+
+  // Voice Realtime (Full Duplex) Config
+  getRealtimeConfig: () =>
+    request.get<RealtimeConfig>('/api/llm-provider/voice/realtime'),
+
+  updateRealtimeConfig: (data: RealtimeConfigRequest) =>
+    request.put<void>('/api/llm-provider/voice/realtime', data),
+
+  testRealtime: () =>
+    request.post<ProviderTestResult>('/api/llm-provider/voice/realtime/test'),
 };

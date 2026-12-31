@@ -1,16 +1,18 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Clock, PhoneOff, AlertCircle, Bot, Mic, ArrowLeft, SendHorizonal } from 'lucide-react';
+import { Clock, PhoneOff, AlertCircle, Bot, Mic, MicOff, ArrowLeft, SendHorizonal, Loader2, VolumeX } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import AudioRecorder from '../components/AudioRecorder';
 import InterviewPageHeader from '../components/InterviewPageHeader';
 import RealtimeSubtitle from '../components/RealtimeSubtitle';
 import { skillApi, type SkillDTO } from '../api/skill';
 import { getTemplateName } from '../utils/voiceInterview';
+import { RealtimeVoiceClient } from '../utils/realtimeVoiceClient';
 import {
   voiceInterviewApi,
   connectWebSocket,
   VoiceInterviewWebSocket,
+  type VoiceInterviewMode,
 } from '../api/voiceInterview';
 
 type VoiceConfig = {
@@ -22,6 +24,7 @@ type VoiceConfig = {
   plannedDuration: number;
   resumeId?: number;
   llmProvider?: string;
+  interviewMode?: VoiceInterviewMode;
 };
 
 export default function VoiceInterviewPage() {
@@ -36,6 +39,8 @@ export default function VoiceInterviewPage() {
   const urlSkillId = queryParams.get('skillId') || undefined;
   const urlDifficulty = queryParams.get('difficulty') || undefined;
   const urlDuration = Number(queryParams.get('duration') || queryParams.get('plannedDuration'));
+  const urlInterviewMode: VoiceInterviewMode | undefined =
+    queryParams.get('interviewMode') === 'FULL_DUPLEX' ? 'FULL_DUPLEX' : undefined;
   const queryVoiceConfig: VoiceConfig | undefined = urlSkillId
     ? {
         skillId: urlSkillId,
@@ -44,6 +49,7 @@ export default function VoiceInterviewPage() {
         projectEnabled: true,
         hrEnabled: true,
         plannedDuration: Number.isFinite(urlDuration) && urlDuration > 0 ? urlDuration : 15,
+        interviewMode: urlInterviewMode,
       }
     : undefined;
   const presetVoiceConfig = entryState.voiceConfig ?? queryVoiceConfig;
@@ -53,6 +59,9 @@ export default function VoiceInterviewPage() {
   const [currentTime, setCurrentTime] = useState(0);
   const [currentPhase, setCurrentPhase] = useState('INTRO');
   const [connectionStatus, setConnectionStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const [interviewMode, setInterviewMode] = useState<VoiceInterviewMode>(
+    presetVoiceConfig?.interviewMode ?? 'PIPELINE');
+  const isFullDuplex = interviewMode === 'FULL_DUPLEX';
 
   const [userText, setUserText] = useState('');
   const [aiText, setAiText] = useState('');
@@ -64,12 +73,16 @@ export default function VoiceInterviewPage() {
   const [templateName, setTemplateName] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isAsrReady, setIsAsrReady] = useState(false);
+  const [micMuted, setMicMuted] = useState(false);
 
   const [skills, setSkills] = useState<SkillDTO[]>([]);
 
   // Refs
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const wsRef = useRef<VoiceInterviewWebSocket | null>(null);
+  const realtimeClientRef = useRef<RealtimeVoiceClient | null>(null);
+  const pendingSaveRef = useRef<Promise<void>>(Promise.resolve());
+  const realtimeOpeningSentRef = useRef(false);
   const audioPlayerRef = useRef<HTMLAudioElement>(null);
   const pauseTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const autoStartRef = useRef(false);
@@ -284,6 +297,10 @@ export default function VoiceInterviewPage() {
       if (wsRef.current) {
         wsRef.current.disconnect();
       }
+      if (realtimeClientRef.current) {
+        realtimeClientRef.current.close();
+        realtimeClientRef.current = null;
+      }
       clearAudioPlaybackWatchdog();
       chunkPlaybackSourceRef.current?.stop();
       audioContextRef.current?.close();
@@ -292,10 +309,12 @@ export default function VoiceInterviewPage() {
         drainCheckRef.current = null;
       }
       clearPendingAiTextCommit();
-      // 用户没有主动结束/暂停时，自动暂停 session
+      // 用户没有主动结束/暂停时，先等待未完成的对话保存，再自动暂停 session
       const currentSessionId = sessionId;
       if (currentSessionId && !endedByUserRef.current) {
-        voiceInterviewApi.pauseSession(currentSessionId).catch(() => {});
+        pendingSaveRef.current.finally(() => {
+          voiceInterviewApi.pauseSession(currentSessionId).catch(() => {});
+        });
       }
     };
   }, [clearAudioPlaybackWatchdog, clearPendingAiTextCommit, sessionId]);
@@ -528,6 +547,108 @@ export default function VoiceInterviewPage() {
     }, 500);
   }, [createWebSocketHandlers]);
 
+  /**
+   * 全双工模式：提交一轮对话文本到后端（历史记录与统一评估复用原有消息表）。
+   */
+  const commitRealtimeTurn = useCallback((targetSessionId: number, rawUserText: string, rawAiText: string) => {
+    const ai = (rawAiText || '').trim();
+    const user = (rawUserText || '').trim();
+    setAiText('');
+    setIsAiSpeaking(false);
+    if (!ai) {
+      return;
+    }
+    setMessages(prev => {
+      const next = [...prev];
+      if (user) {
+        next.push({
+          role: 'user',
+          text: user,
+          id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        });
+      }
+      next.push({
+        role: 'ai',
+        text: ai,
+        id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      });
+      return next;
+    });
+    setUserText('');
+    const saveTask = voiceInterviewApi.saveMessage(targetSessionId, user || undefined, ai)
+      .catch((err) => {
+        console.error('保存全双工对话失败:', err);
+        setError(err instanceof Error ? `保存对话失败: ${err.message}` : '保存对话失败');
+      });
+    pendingSaveRef.current = pendingSaveRef.current.then(() => saveTask);
+  }, []);
+
+  /**
+   * 全双工模式：后端签发 Realtime 临时凭证，浏览器通过 WebRTC 直连上游模型。
+   */
+  const startRealtimeSession = useCallback(async (targetSessionId: number) => {
+    setConnectionStatus('connecting');
+    setIsAsrReady(false);
+    setMicMuted(false);
+    setError(null);
+    realtimeOpeningSentRef.current = false;
+    try {
+      const token = await voiceInterviewApi.createRealtimeToken(targetSessionId);
+      const client = new RealtimeVoiceClient(token, {
+        onConnected: () => {
+          setConnectionStatus('connected');
+          setIsAsrReady(true);
+          if (!realtimeOpeningSentRef.current) {
+            realtimeOpeningSentRef.current = true;
+            realtimeClientRef.current?.startInterview();
+          }
+        },
+        onDisconnected: (reason) => {
+          setConnectionStatus('disconnected');
+          setIsAsrReady(false);
+          if (!endedByUserRef.current) {
+            console.warn('全双工语音连接断开:', reason);
+            setError('连接已断开，请刷新页面重试');
+          }
+        },
+        onUserTranscript: (text) => {
+          setUserText(text);
+        },
+        onAiTranscript: (text) => {
+          setAiText(text);
+          setIsAiSpeaking(true);
+        },
+        onSpeechStarted: () => {
+          setIsRecording(true);
+        },
+        onSpeechStopped: () => {
+          setIsRecording(false);
+        },
+        onResponseStarted: () => {
+          setIsAiSpeaking(true);
+        },
+        onResponseDone: (aiText, userText) => {
+          commitRealtimeTurn(targetSessionId, userText, aiText);
+        },
+        onError: (message) => {
+          setError(message || '全双工语音服务异常，请稍后重试');
+        },
+        onAudioBlocked: () => {
+          setError('请点击页面任意位置以启用音频播放');
+        },
+      });
+      realtimeClientRef.current?.close();
+      realtimeClientRef.current = client;
+      await client.connect();
+    } catch (err) {
+      realtimeClientRef.current?.close();
+      realtimeClientRef.current = null;
+      setConnectionStatus('disconnected');
+      setIsAsrReady(false);
+      setError(err instanceof Error ? err.message : '全双工语音连接失败');
+    }
+  }, [commitRealtimeTurn]);
+
   const handlePhaseConfig = useCallback(async (config: {
     skillId: string;
     difficulty?: string;
@@ -553,12 +674,18 @@ export default function VoiceInterviewPage() {
         plannedDuration: config.plannedDuration,
         resumeId: config.resumeId,
         llmProvider: config.llmProvider,
+        interviewMode,
       });
 
       setSessionId(session.sessionId);
       setCurrentPhase(session.currentPhase);
-
-      connectWithHandlers(session.sessionId);
+      const resolvedMode = session.interviewMode ?? interviewMode;
+      setInterviewMode(resolvedMode);
+      if (resolvedMode === 'FULL_DUPLEX') {
+        await startRealtimeSession(session.sessionId);
+      } else {
+        connectWithHandlers(session.sessionId);
+      }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : '创建面试会话失败，请重试';
       setError(errorMessage);
@@ -566,7 +693,7 @@ export default function VoiceInterviewPage() {
       setIsAsrReady(false);
       alert('创建会话失败：' + errorMessage);
     }
-  }, [connectWithHandlers]);
+  }, [connectWithHandlers, interviewMode, startRealtimeSession]);
 
   const handleResumeSession = useCallback(async (id: number) => {
     setError(null);
@@ -580,6 +707,8 @@ export default function VoiceInterviewPage() {
       ]);
       setSessionId(session.sessionId);
       setCurrentPhase(session.currentPhase);
+      const resolvedMode = session.interviewMode ?? 'PIPELINE';
+      setInterviewMode(resolvedMode);
 
       if (session.startTime) {
         const elapsedSec = Math.floor((Date.now() - new Date(session.startTime).getTime()) / 1000);
@@ -618,13 +747,17 @@ export default function VoiceInterviewPage() {
       }
       setMessages(restored);
 
-      connectWithHandlers(session.sessionId);
+      if (resolvedMode === 'FULL_DUPLEX') {
+        await startRealtimeSession(session.sessionId);
+      } else {
+        connectWithHandlers(session.sessionId);
+      }
     } catch (error) {
       setError(error instanceof Error ? error.message : '恢复会话失败');
       setConnectionStatus('disconnected');
       setIsAsrReady(false);
     }
-  }, [connectWithHandlers]);
+  }, [connectWithHandlers, startRealtimeSession]);
 
   // Auto-start: 新建 or 恢复
   useEffect(() => {
@@ -671,6 +804,11 @@ export default function VoiceInterviewPage() {
 
     if (type === 'short') {
       setIsRecording(false);
+      if (isFullDuplex) {
+        setMicMuted(true);
+        realtimeClientRef.current?.setMicrophoneEnabled(false);
+        realtimeClientRef.current?.interrupt();
+      }
       pauseTimeoutRef.current = setTimeout(() => {
         handleLongPause();
       }, 5 * 60 * 1000);
@@ -688,11 +826,16 @@ export default function VoiceInterviewPage() {
     if (wsRef.current) {
       wsRef.current.disconnect();
     }
+    if (realtimeClientRef.current) {
+      realtimeClientRef.current.close();
+      realtimeClientRef.current = null;
+    }
     if (isRecording) {
       setIsRecording(false);
     }
     if (!sessionId) return;
     try {
+      await pendingSaveRef.current.catch(() => undefined);
       await voiceInterviewApi.pauseSession(sessionId);
       navigate('/interviews');
     } catch (error) {
@@ -708,8 +851,14 @@ export default function VoiceInterviewPage() {
     if (wsRef.current) {
       wsRef.current.disconnect();
     }
+    if (realtimeClientRef.current) {
+      realtimeClientRef.current.close();
+      realtimeClientRef.current = null;
+    }
     if (sessionId) {
       try {
+        // 先等待全双工模式下未完成的对话落库，再触发结束与评估，避免漏掉最后一轮
+        await pendingSaveRef.current.catch(() => undefined);
         await voiceInterviewApi.endSession(sessionId);
       } catch (error) {
         console.error('Failed to end session:', error);
@@ -725,28 +874,49 @@ export default function VoiceInterviewPage() {
   // 提交按钮是否可用
   const canSubmit = !!userText.trim() && !isAiSpeaking && !isSubmitting && connectionStatus === 'connected';
   const canRecord = connectionStatus === 'connected' && isAsrReady && !isAiSpeaking && !isSubmitting;
-  const recorderHint = connectionStatus !== 'connected'
-    ? '正在连接服务器...'
-    : !isAsrReady
-      ? '语音识别准备中...'
+
+  const handleToggleMic = () => {
+    const nextMuted = !micMuted;
+    setMicMuted(nextMuted);
+    realtimeClientRef.current?.setMicrophoneEnabled(!nextMuted);
+    if (nextMuted) {
+      realtimeClientRef.current?.interrupt();
+    }
+  };
+  const recorderHint = isFullDuplex
+    ? connectionStatus !== 'connected'
+      ? '正在连接全双工语音...'
       : isAiSpeaking
-        ? '面试官正在回答...'
-        : isSubmitting
-          ? '正在思考...'
-          : isRecording
-            ? '正在聆听，说完后点击提交回答...'
-            : '点击麦克风开始发言';
-  const footerHint = isAiSpeaking
-    ? '面试官正在回答...'
-    : isSubmitting
-      ? '正在思考...'
-      : connectionStatus !== 'connected'
-        ? '正在连接服务器'
-        : !isAsrReady
-          ? '语音识别准备中'
-          : isRecording
-            ? '说完后点击提交回答'
-            : '点击麦克风发言';
+        ? '面试官正在说话...'
+        : '正在聆听，请直接说话...'
+    : connectionStatus !== 'connected'
+      ? '正在连接服务器...'
+      : !isAsrReady
+        ? '语音识别准备中...'
+        : isAiSpeaking
+          ? '面试官正在回答...'
+          : isSubmitting
+            ? '正在思考...'
+            : isRecording
+              ? '正在聆听，说完后点击提交回答...'
+              : '点击麦克风开始发言';
+  const footerHint = isFullDuplex
+    ? connectionStatus !== 'connected'
+      ? '正在连接全双工语音'
+      : isAiSpeaking
+        ? '面试官正在说话，直接开口即可打断'
+        : '正在聆听，请直接说话'
+    : isAiSpeaking
+      ? '面试官正在回答...'
+      : isSubmitting
+        ? '正在思考...'
+        : connectionStatus !== 'connected'
+          ? '正在连接服务器'
+          : !isAsrReady
+            ? '语音识别准备中'
+            : isRecording
+              ? '说完后点击提交回答'
+              : '点击麦克风发言';
 
   if (!autoStartRef.current && !presetVoiceConfig && !resumeSessionId) {
     return (
@@ -767,11 +937,20 @@ export default function VoiceInterviewPage() {
   }
 
   return (
-    <div className="pb-10">
+    <div
+      className="pb-10"
+      onClick={() => {
+        if (isFullDuplex) {
+          void realtimeClientRef.current?.resumeAudio();
+        }
+      }}
+    >
       <div className="max-w-7xl mx-auto">
         <InterviewPageHeader
           title="语音模拟面试"
-          subtitle="实时语音对话，面试官会根据你的回答持续追问"
+          subtitle={isFullDuplex
+            ? '全双工实时语音对话，随时开口即可打断面试官'
+            : '实时语音对话，面试官会根据你的回答持续追问'}
           icon={<Mic className="w-6 h-6 text-white" />}
         />
 
@@ -800,9 +979,18 @@ export default function VoiceInterviewPage() {
                       <span className="text-xs px-2 py-0.5 bg-primary-100 dark:bg-primary-900/40 text-primary-600 dark:text-primary-300 rounded-full">
                         {getPhaseLabel(currentPhase)}
                       </span>
+                      <span className={`text-xs px-2 py-0.5 rounded-full ${
+                        isFullDuplex
+                          ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}>
+                        {isFullDuplex ? '全双工 · 实时对话' : '半双工 · 手动提交'}
+                      </span>
                       <span className="text-xs text-slate-500 dark:text-slate-400">
                         {connectionStatus === 'connected'
-                          ? isAsrReady ? '语音识别就绪' : '语音识别准备中'
+                          ? isAsrReady
+                            ? isFullDuplex ? '全双工语音已就绪' : '语音识别就绪'
+                            : isFullDuplex ? '全双工语音准备中' : '语音识别准备中'
                           : connectionStatus === 'connecting' ? '连接中' : '连接断开'}
                       </span>
                     </div>
@@ -868,61 +1056,145 @@ export default function VoiceInterviewPage() {
             </div>
 
             <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 shadow-sm p-5">
-              <div className="flex items-center justify-center gap-6">
-                <button
-                  onClick={() => {
-                    const choice = window.confirm('暂停面试？\n确定 = 短暂停（5分钟）\n取消 = 离开并保存');
-                    handlePause(choice ? 'short' : 'long');
-                  }}
-                  disabled={connectionStatus !== 'connected'}
-                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors disabled:opacity-50"
-                  title="暂停"
-                >
-                  暂停
-                </button>
+              {isFullDuplex ? (
+                <>
+                  <div className="flex items-center justify-center gap-3 mb-4 text-sm font-medium text-slate-600 dark:text-slate-300">
+                    {connectionStatus !== 'connected' ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        正在连接全双工语音...
+                      </>
+                    ) : isAiSpeaking ? (
+                      <>
+                        <Bot className="w-4 h-4 text-primary-500" />
+                        面试官正在说话，直接开口即可打断
+                      </>
+                    ) : (
+                      <>
+                        <Mic className="w-4 h-4 text-primary-500" />
+                        正在聆听，请直接说话
+                      </>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-center gap-4 flex-wrap">
+                    <button
+                      data-testid="voice-mic-toggle"
+                      onClick={handleToggleMic}
+                      disabled={connectionStatus !== 'connected'}
+                      className={`px-4 py-2 rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                        micMuted
+                          ? 'bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/50'
+                          : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600'
+                      }`}
+                      title={micMuted ? '恢复麦克风' : '静音麦克风'}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                        {micMuted ? '继续说话' : '静音'}
+                      </span>
+                    </button>
 
-                <AudioRecorder
-                  isRecording={isRecording}
-                  disabled={!isRecording && !canRecord}
-                  onRecordingChange={setIsRecording}
-                  onAudioData={handleAudioData}
-                  onSpeechStart={handleSpeechStart}
-                  onSpeechEnd={handleSpeechEnd}
-                />
+                    <button
+                      data-testid="voice-interrupt-button"
+                      onClick={() => realtimeClientRef.current?.interrupt()}
+                      disabled={connectionStatus !== 'connected'}
+                      className="px-4 py-2 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      title="打断面试官播报"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <VolumeX className="w-4 h-4" />
+                        打断播报
+                      </span>
+                    </button>
 
-                <button
-                  data-testid="voice-submit-answer"
-                  onClick={handleSubmitAnswer}
-                  disabled={!canSubmit}
-                  className={`px-5 py-2.5 rounded-xl font-medium text-sm transition-all ${
-                    canSubmit
-                      ? 'bg-primary-500 text-white hover:bg-primary-600 shadow-md shadow-primary-500/30'
-                      : 'bg-slate-100 dark:bg-slate-700 text-slate-400 dark:text-slate-500 cursor-not-allowed'
-                  }`}
-                  title="提交回答"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <SendHorizonal className="w-4 h-4" />
-                    提交回答
-                  </span>
-                </button>
+                    <button
+                      onClick={() => {
+                        const choice = window.confirm('暂停面试？\n确定 = 短暂停（5分钟）\n取消 = 离开并保存');
+                        handlePause(choice ? 'short' : 'long');
+                      }}
+                      disabled={connectionStatus !== 'connected'}
+                      className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors disabled:opacity-50"
+                      title="暂停"
+                    >
+                      暂停
+                    </button>
 
-                <button
-                  data-testid="voice-end-interview"
-                  onClick={handleEndInterview}
-                  disabled={connectionStatus !== 'connected'}
-                  className="px-4 py-2 rounded-xl bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors disabled:opacity-50"
-                  title="结束面试"
-                >
-                  <span className="inline-flex items-center gap-1">
-                    <PhoneOff className="w-4 h-4" />
-                    结束
-                  </span>
-                </button>
-              </div>
-              <p className="text-center text-xs text-slate-500 dark:text-slate-400 mt-3">
-                {footerHint}
-              </p>
+                    <button
+                      data-testid="voice-end-interview"
+                      onClick={handleEndInterview}
+                      disabled={connectionStatus !== 'connected'}
+                      className="px-4 py-2 rounded-xl bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors disabled:opacity-50"
+                      title="结束面试"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <PhoneOff className="w-4 h-4" />
+                        结束
+                      </span>
+                    </button>
+                  </div>
+                  <p className="text-center text-xs text-slate-500 dark:text-slate-400 mt-3">
+                    {footerHint}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-center gap-6">
+                    <button
+                      onClick={() => {
+                        const choice = window.confirm('暂停面试？\n确定 = 短暂停（5分钟）\n取消 = 离开并保存');
+                        handlePause(choice ? 'short' : 'long');
+                      }}
+                      disabled={connectionStatus !== 'connected'}
+                      className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors disabled:opacity-50"
+                      title="暂停"
+                    >
+                      暂停
+                    </button>
+
+                    <AudioRecorder
+                      isRecording={isRecording}
+                      disabled={!isRecording && !canRecord}
+                      onRecordingChange={setIsRecording}
+                      onAudioData={handleAudioData}
+                      onSpeechStart={handleSpeechStart}
+                      onSpeechEnd={handleSpeechEnd}
+                    />
+
+                    <button
+                      data-testid="voice-submit-answer"
+                      onClick={handleSubmitAnswer}
+                      disabled={!canSubmit}
+                      className={`px-5 py-2.5 rounded-xl font-medium text-sm transition-all ${
+                        canSubmit
+                          ? 'bg-primary-500 text-white hover:bg-primary-600 shadow-md shadow-primary-500/30'
+                          : 'bg-slate-100 dark:bg-slate-700 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                      }`}
+                      title="提交回答"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <SendHorizonal className="w-4 h-4" />
+                        提交回答
+                      </span>
+                    </button>
+
+                    <button
+                      data-testid="voice-end-interview"
+                      onClick={handleEndInterview}
+                      disabled={connectionStatus !== 'connected'}
+                      className="px-4 py-2 rounded-xl bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors disabled:opacity-50"
+                      title="结束面试"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <PhoneOff className="w-4 h-4" />
+                        结束
+                      </span>
+                    </button>
+                  </div>
+                  <p className="text-center text-xs text-slate-500 dark:text-slate-400 mt-3">
+                    {footerHint}
+                  </p>
+                </>
+              )}
             </div>
           </div>
 

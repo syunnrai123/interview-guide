@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { skillApi, type SkillDTO, type CategoryDTO } from '../api/skill';
 import { historyApi, type ResumeListItem } from '../api/history';
 import { getSkillIcon } from '../utils/skillIcons';
+import type { VoiceInterviewMode } from '../api/voiceInterview';
 
 export type InterviewMode = 'text' | 'voice';
 export type Difficulty = 'junior' | 'mid' | 'senior';
@@ -19,6 +20,8 @@ export const MIN_JD_LENGTH = 50;
 
 export interface InterviewConfigState {
   mode: InterviewMode;
+  /** 语音面试交互模式：PIPELINE=半双工（手动提交），FULL_DUPLEX=全双工（实时打断） */
+  voiceMode: VoiceInterviewMode;
   skillId: string;
   difficulty: Difficulty;
   skills: SkillDTO[];
@@ -45,6 +48,7 @@ export function useInterviewConfig(options?: {
   const { defaultMode = 'text', defaultResumeId, autoLoad = true } = options ?? {};
 
   const [mode, setMode] = useState<InterviewMode>(defaultMode);
+  const [voiceMode, setVoiceMode] = useState<VoiceInterviewMode>('PIPELINE');
   const [skillId, setSkillId] = useState(DEFAULT_SKILL_ID);
   const [difficulty, setDifficulty] = useState<Difficulty>('mid');
   const [skills, setSkills] = useState<SkillDTO[]>([]);
@@ -121,6 +125,7 @@ export function useInterviewConfig(options?: {
   return {
     // State
     mode, setMode,
+    voiceMode, setVoiceMode,
     skillId, setSkillId,
     difficulty, setDifficulty,
     skills, setSkills,

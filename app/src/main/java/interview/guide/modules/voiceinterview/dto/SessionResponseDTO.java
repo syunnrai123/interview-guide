@@ -23,4 +23,6 @@ public class SessionResponseDTO {
     private Integer plannedDuration;
     /** 相对于 API 服务入口的路径，由客户端根据部署地址选择 ws/wss。 */
     private String webSocketUrl;
+    /** 语音面试模式：PIPELINE（半双工）或 FULL_DUPLEX（全双工） */
+    private String interviewMode;
 }

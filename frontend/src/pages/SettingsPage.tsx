@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Settings, Plus, Trash2, Plug, CheckCircle, XCircle,
   Loader2, Eye, EyeOff, RefreshCw, Server, Edit2, Mic, Volume2, ChevronDown, Database, Users,
-  MessageSquare,
+  MessageSquare, Radio,
 } from 'lucide-react';
 import { llmProviderApi } from '../api/llmProvider';
 import AccountSettingsPanel from '../components/AccountSettingsPanel';
@@ -13,6 +13,7 @@ import type { UserSession } from '../types/auth';
 import type {
   DefaultProvider, ProviderPreset, ProviderItem, UpdateProviderRequest,
   ProviderTestResult, AsrConfig, TtsConfig, AsrConfigRequest, TtsConfigRequest,
+  RealtimeConfig, RealtimeConfigRequest,
 } from '../types/llmProvider';
 
 type ConfigRowProps = {
@@ -148,14 +149,18 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
   // Voice config state
   const [asrConfig, setAsrConfig] = useState<AsrConfig | null>(null);
   const [ttsConfig, setTtsConfig] = useState<TtsConfig | null>(null);
-  const [showVoiceModal, setShowVoiceModal] = useState<'asr' | 'tts' | null>(null);
+  const [realtimeConfig, setRealtimeConfig] = useState<RealtimeConfig | null>(null);
+  const [showVoiceModal, setShowVoiceModal] = useState<'asr' | 'tts' | 'realtime' | null>(null);
   const [testingAsr, setTestingAsr] = useState(false);
   const [asrTestResult, setAsrTestResult] = useState<ProviderTestResult | null>(null);
+  const [testingRealtime, setTestingRealtime] = useState(false);
+  const [realtimeTestResult, setRealtimeTestResult] = useState<ProviderTestResult | null>(null);
   const [voiceSaving, setVoiceSaving] = useState(false);
 
-  // ASR/TTS form fields
+  // ASR/TTS/Realtime form fields
   const [asrForm, setAsrForm] = useState<AsrConfigRequest>({});
   const [ttsForm, setTtsForm] = useState<TtsConfigRequest>({});
+  const [realtimeForm, setRealtimeForm] = useState<RealtimeConfigRequest>({});
 
   // Toast notification
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -175,11 +180,12 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
 
   const loadData = useCallback(async () => {
     try {
-      const [providerList, defaultProvider, asr, tts, providerPresets] = await Promise.all([
+      const [providerList, defaultProvider, asr, tts, realtime, providerPresets] = await Promise.all([
         llmProviderApi.list(),
         llmProviderApi.getDefaultProvider(),
         llmProviderApi.getAsrConfig(),
         llmProviderApi.getTtsConfig(),
+        llmProviderApi.getRealtimeConfig(),
         llmProviderApi.presets().catch(err => {
           console.warn('模型预设加载失败，可手动填写模型配置', err);
           return null;
@@ -191,6 +197,7 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
       setEmbeddingStatus(defaultProvider);
       setAsrConfig(asr);
       setTtsConfig(tts);
+      setRealtimeConfig(realtime);
     } catch (err) {
       console.error('Failed to load settings:', err);
       showToast('加载数据失败', 'error');
@@ -524,6 +531,57 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
       });
     } finally {
       setTestingAsr(false);
+    }
+  };
+
+  const openRealtimeModal = () => {
+    if (!realtimeConfig) return;
+    setRealtimeForm({
+      enabled: realtimeConfig.enabled,
+      baseUrl: realtimeConfig.baseUrl,
+      model: realtimeConfig.model,
+      voice: realtimeConfig.voice,
+      transcriptionModel: realtimeConfig.transcriptionModel,
+      language: realtimeConfig.language,
+      turnDetectionType: realtimeConfig.turnDetectionType,
+      turnDetectionThreshold: realtimeConfig.turnDetectionThreshold,
+      turnDetectionSilenceDurationMs: realtimeConfig.turnDetectionSilenceDurationMs,
+    });
+    setShowVoiceModal('realtime');
+  };
+
+  const handleSaveRealtime = async () => {
+    setVoiceSaving(true);
+    try {
+      const payload: RealtimeConfigRequest = { ...realtimeForm };
+      if (!payload.apiKey) {
+        delete payload.apiKey;
+      }
+      await llmProviderApi.updateRealtimeConfig(payload);
+      showToast('全双工语音配置已更新');
+      setShowVoiceModal(null);
+      await loadData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '更新失败', 'error');
+    } finally {
+      setVoiceSaving(false);
+    }
+  };
+
+  const handleTestRealtime = async () => {
+    setTestingRealtime(true);
+    setRealtimeTestResult(null);
+    try {
+      const result = await llmProviderApi.testRealtime();
+      setRealtimeTestResult(result);
+    } catch (err) {
+      setRealtimeTestResult({
+        success: false,
+        message: err instanceof Error ? err.message : '连接测试失败',
+        model: '',
+      });
+    } finally {
+      setTestingRealtime(false);
     }
   };
 
@@ -916,6 +974,87 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                       )}
                     </motion.div>
                   )}
+
+                  {/* Realtime Full Duplex Card */}
+                  {realtimeConfig && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ delay: 0.1 }}
+                      className={CARD_CLASS}
+                    >
+                      <div className="mb-4 flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <div className={ICON_WRAP_CLASS}>
+                            <Radio className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <h3 className="truncate text-sm font-semibold text-slate-800 dark:text-white">
+                              全双工语音
+                            </h3>
+                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">OpenAI Realtime WebRTC 直连配置</p>
+                          </div>
+                        </div>
+                        <StatusBadge icon={<Radio className="h-3 w-3" />}>
+                          {realtimeConfig.enabled ? '已启用' : '已停用'}
+                        </StatusBadge>
+                      </div>
+
+                      <dl className={DETAILS_CLASS}>
+                        <ConfigRow label="Base URL" value={realtimeConfig.baseUrl} title={realtimeConfig.baseUrl} emphasis />
+                        <ConfigRow label="全双工模型" value={realtimeConfig.model} title={realtimeConfig.model} emphasis />
+                        <ConfigRow label="音色" value={realtimeConfig.voice} title={realtimeConfig.voice} />
+                        <ConfigRow label="转写模型" value={realtimeConfig.transcriptionModel} title={realtimeConfig.transcriptionModel} />
+                        <ConfigRow label="VAD 静音" value={`${realtimeConfig.turnDetectionSilenceDurationMs}ms`} />
+                        <ConfigRow
+                          label="API Key"
+                          value={realtimeConfig.maskedApiKey}
+                          title={realtimeConfig.maskedApiKey}
+                          monospace
+                          emphasis
+                        />
+                      </dl>
+
+                      {realtimeTestResult && (
+                        <div className={`mb-3 px-3 py-2 rounded-lg text-xs font-medium ${
+                          realtimeTestResult.success
+                            ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300'
+                        }`}>
+                          <div className="flex items-center gap-1.5">
+                            {realtimeTestResult.success
+                              ? <CheckCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                              : <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                            }
+                            <span>{realtimeTestResult.message}</span>
+                          </div>
+                        </div>
+                      )}
+
+                      {canEditSettings && (
+                        <div className={ACTION_BAR_CLASS}>
+                          <button
+                            onClick={openRealtimeModal}
+                            className={`${ACTION_BUTTON_CLASS} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700`}
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            编辑
+                          </button>
+                          <button
+                            onClick={handleTestRealtime}
+                            disabled={testingRealtime}
+                            className={`${ACTION_BUTTON_CLASS} text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20`}
+                          >
+                            {testingRealtime
+                              ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              : <RefreshCw className="w-3.5 h-3.5" />
+                            }
+                            测试
+                          </button>
+                        </div>
+                      )}
+                    </motion.div>
+                  )}
                 </div>
               </div>
           </motion.div>
@@ -1221,7 +1360,11 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                 className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl max-w-lg w-full p-6 max-h-[85vh] overflow-y-auto"
               >
                 <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-5">
-                  {showVoiceModal === 'asr' ? '编辑 ASR 语音识别' : '编辑 TTS 语音合成'}
+                  {showVoiceModal === 'asr'
+                    ? '编辑 ASR 语音识别'
+                    : showVoiceModal === 'tts'
+                      ? '编辑 TTS 语音合成'
+                      : '编辑全双工语音'}
                 </h3>
 
                 {showVoiceModal === 'asr' ? (
@@ -1294,7 +1437,7 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                       </div>
                     </div>
                   </div>
-                ) : (
+                ) : showVoiceModal === 'tts' ? (
                   <div className="space-y-4">
                     <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">连接配置</p>
                     <div className="grid grid-cols-2 gap-3">
@@ -1326,6 +1469,79 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                     </div>
                     <p className="text-xs text-slate-400 dark:text-slate-500">输出为 PCM 24 kHz 16 位单声道</p>
                   </div>
+                ) : (
+                  <div className="space-y-4">
+                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">连接配置</p>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Base URL</label>
+                      <input type="text" value={realtimeForm.baseUrl || ''} onChange={(e) => setRealtimeForm(f => ({ ...f, baseUrl: e.target.value }))}
+                        placeholder="https://api.openai.com"
+                        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">全双工模型</label>
+                        <input type="text" value={realtimeForm.model || ''} onChange={(e) => setRealtimeForm(f => ({ ...f, model: e.target.value }))}
+                          placeholder="gpt-realtime"
+                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">API Key <span className="text-slate-400 font-normal">(留空不改)</span></label>
+                        <input type="password" value={realtimeForm.apiKey || ''} onChange={(e) => setRealtimeForm(f => ({ ...f, apiKey: e.target.value }))}
+                          placeholder="留空则保持原值"
+                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                      </div>
+                    </div>
+
+                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider pt-2">语音参数</p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">音色 Voice</label>
+                        <input type="text" value={realtimeForm.voice || ''} onChange={(e) => setRealtimeForm(f => ({ ...f, voice: e.target.value }))}
+                          placeholder="alloy"
+                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">转写模型</label>
+                        <input type="text" value={realtimeForm.transcriptionModel || ''} onChange={(e) => setRealtimeForm(f => ({ ...f, transcriptionModel: e.target.value }))}
+                          placeholder="gpt-4o-transcribe"
+                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                      </div>
+                    </div>
+
+                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider pt-2">VAD 与语言</p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">语言</label>
+                        <input type="text" value={realtimeForm.language || ''} onChange={(e) => setRealtimeForm(f => ({ ...f, language: e.target.value }))}
+                          placeholder="zh"
+                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Turn Detection Type</label>
+                        <input type="text" value={realtimeForm.turnDetectionType || ''} onChange={(e) => setRealtimeForm(f => ({ ...f, turnDetectionType: e.target.value }))}
+                          placeholder="server_vad"
+                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">VAD Threshold</label>
+                        <input type="number" step="0.1" value={realtimeForm.turnDetectionThreshold ?? 0} onChange={(e) => setRealtimeForm(f => ({ ...f, turnDetectionThreshold: Number(e.target.value) }))}
+                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">静音判定 (ms)</label>
+                        <input type="number" value={realtimeForm.turnDetectionSilenceDurationMs ?? 0} onChange={(e) => setRealtimeForm(f => ({ ...f, turnDetectionSilenceDurationMs: Number(e.target.value) }))}
+                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
+                      <input type="checkbox" checked={realtimeForm.enabled ?? false} onChange={(e) => setRealtimeForm(f => ({ ...f, enabled: e.target.checked }))} />
+                      启用全双工语音模式
+                    </label>
+                    <p className="text-xs text-slate-400 dark:text-slate-500">Base URL 为 OpenAI API 根地址（可带 /v1）；临时凭证经服务端签发，浏览器通过 WebRTC 直连上游。</p>
+                  </div>
                 )}
 
                 {/* Modal actions */}
@@ -1340,7 +1556,11 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                     取消
                   </motion.button>
                   <motion.button
-                    onClick={showVoiceModal === 'asr' ? handleSaveAsr : handleSaveTts}
+                    onClick={showVoiceModal === 'asr'
+                      ? handleSaveAsr
+                      : showVoiceModal === 'tts'
+                        ? handleSaveTts
+                        : handleSaveRealtime}
                     disabled={voiceSaving}
                     className="px-5 py-2.5 text-white rounded-xl font-semibold text-sm bg-gradient-to-r from-primary-500 to-primary-600 shadow-lg shadow-primary-500/25 hover:from-primary-600 hover:to-primary-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                     whileHover={{ scale: 1.02 }}

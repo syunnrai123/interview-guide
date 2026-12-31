@@ -12,6 +12,8 @@ import interview.guide.modules.llmprovider.dto.DefaultProviderResponse;
 import interview.guide.modules.llmprovider.dto.ProviderDTO;
 import interview.guide.modules.llmprovider.dto.ProviderPresetResponse;
 import interview.guide.modules.llmprovider.dto.ProviderTestResult;
+import interview.guide.modules.llmprovider.dto.RealtimeConfigDTO;
+import interview.guide.modules.llmprovider.dto.RealtimeConfigRequest;
 import interview.guide.modules.llmprovider.dto.TtsConfigDTO;
 import interview.guide.modules.llmprovider.dto.TtsConfigRequest;
 import interview.guide.modules.llmprovider.dto.UpdateProviderRequest;
@@ -152,6 +154,27 @@ public class LlmProviderController {
   @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 10)
   public Result<ProviderTestResult> testAsrConfig() {
     return Result.success(configService.testAsrConfig());
+  }
+
+  // ===== Voice Realtime (Full Duplex) Config =====
+
+  @GetMapping("/voice/realtime")
+  @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 30)
+  public Result<RealtimeConfigDTO> getRealtimeConfig() {
+    return Result.success(configService.getRealtimeConfig());
+  }
+
+  @PutMapping("/voice/realtime")
+  @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 5)
+  public Result<Void> updateRealtimeConfig(@RequestBody RealtimeConfigRequest request) {
+    configService.updateRealtimeConfig(request);
+    return Result.success();
+  }
+
+  @PostMapping("/voice/realtime/test")
+  @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 10)
+  public Result<ProviderTestResult> testRealtimeConfig() {
+    return Result.success(configService.testRealtimeConfig());
   }
 
   /** 多段捕获的变量可能带前导 /，仅去掉首尾分隔符，保留 ID 内部的斜杠。 */

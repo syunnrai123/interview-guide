@@ -14,6 +14,8 @@ import interview.guide.modules.llmprovider.dto.DefaultProviderResponse;
 import interview.guide.modules.llmprovider.dto.ProviderDTO;
 import interview.guide.modules.llmprovider.dto.ProviderPresetResponse;
 import interview.guide.modules.llmprovider.dto.ProviderTestResult;
+import interview.guide.modules.llmprovider.dto.RealtimeConfigDTO;
+import interview.guide.modules.llmprovider.dto.RealtimeConfigRequest;
 import interview.guide.modules.llmprovider.dto.TtsConfigDTO;
 import interview.guide.modules.llmprovider.dto.TtsConfigRequest;
 import interview.guide.modules.llmprovider.dto.UpdateProviderRequest;
@@ -22,6 +24,7 @@ import interview.guide.modules.llmprovider.model.LlmProviderEntity;
 import interview.guide.modules.llmprovider.repository.LlmGlobalSettingRepository;
 import interview.guide.modules.llmprovider.repository.LlmProviderRepository;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
+import interview.guide.modules.voiceinterview.service.OpenAiRealtimeClient;
 import interview.guide.modules.voiceinterview.service.RealtimeAsrService;
 import interview.guide.modules.voiceinterview.service.OpenAiTtsService;
 import jakarta.annotation.PostConstruct;
@@ -84,6 +87,7 @@ public class LlmProviderConfigService {
   private final VoiceInterviewProperties voiceProperties;
   private final RealtimeAsrService asrService;
   private final OpenAiTtsService ttsService;
+  private final OpenAiRealtimeClient realtimeClient;
 
   @Autowired
   public LlmProviderConfigService(
@@ -94,7 +98,8 @@ public class LlmProviderConfigService {
       ApiKeyEncryptionService encryptionService,
       VoiceInterviewProperties voiceProperties,
       RealtimeAsrService asrService,
-      OpenAiTtsService ttsService) {
+      OpenAiTtsService ttsService,
+      OpenAiRealtimeClient realtimeClient) {
     this.properties = properties;
     this.registry = registry;
     this.providerRepository = providerRepository;
@@ -105,6 +110,20 @@ public class LlmProviderConfigService {
     this.voiceProperties = voiceProperties;
     this.asrService = asrService;
     this.ttsService = ttsService;
+    this.realtimeClient = realtimeClient;
+  }
+
+  public LlmProviderConfigService(
+      LlmProviderProperties properties,
+      LlmProviderRegistry registry,
+      LlmProviderRepository providerRepository,
+      LlmGlobalSettingRepository globalSettingRepository,
+      ApiKeyEncryptionService encryptionService,
+      VoiceInterviewProperties voiceProperties,
+      RealtimeAsrService asrService,
+      OpenAiTtsService ttsService) {
+    this(properties, registry, providerRepository, globalSettingRepository, encryptionService,
+        voiceProperties, asrService, ttsService, null);
   }
 
   public LlmProviderConfigService(
@@ -113,7 +132,17 @@ public class LlmProviderConfigService {
       VoiceInterviewProperties voiceProperties,
       RealtimeAsrService asrService,
       OpenAiTtsService ttsService) {
-    this(properties, registry, null, null, null, voiceProperties, asrService, ttsService);
+    this(properties, registry, null, null, null, voiceProperties, asrService, ttsService, null);
+  }
+
+  public LlmProviderConfigService(
+      LlmProviderProperties properties,
+      LlmProviderRegistry registry,
+      VoiceInterviewProperties voiceProperties,
+      RealtimeAsrService asrService,
+      OpenAiTtsService ttsService,
+      OpenAiRealtimeClient realtimeClient) {
+    this(properties, registry, null, null, null, voiceProperties, asrService, ttsService, realtimeClient);
   }
 
   @PostConstruct
@@ -311,6 +340,27 @@ public class LlmProviderConfigService {
     }
   }
 
+  public RealtimeConfigDTO getRealtimeConfig() {
+    rwLock.readLock().lock();
+    try {
+      VoiceInterviewProperties.RealtimeConfig realtime = voiceProperties.getRealtime();
+      return RealtimeConfigDTO.builder()
+          .enabled(realtime.isEnabled())
+          .baseUrl(realtime.getBaseUrl())
+          .model(realtime.getModel())
+          .maskedApiKey(maskApiKey(realtime.getApiKey()))
+          .voice(realtime.getVoice())
+          .transcriptionModel(realtime.getTranscriptionModel())
+          .language(realtime.getLanguage())
+          .turnDetectionType(realtime.getTurnDetectionType())
+          .turnDetectionThreshold(realtime.getTurnDetectionThreshold())
+          .turnDetectionSilenceDurationMs(realtime.getTurnDetectionSilenceDurationMs())
+          .build();
+    } finally {
+      rwLock.readLock().unlock();
+    }
+  }
+
   public ProviderTestResult testProvider(String id) {
     rwLock.readLock().lock();
     try {
@@ -347,6 +397,23 @@ public class LlmProviderConfigService {
             .model(asr.getModel())
             .build();
       }
+    } finally {
+      rwLock.readLock().unlock();
+    }
+  }
+
+  public ProviderTestResult testRealtimeConfig() {
+    rwLock.readLock().lock();
+    try {
+      VoiceInterviewProperties.RealtimeConfig realtime = voiceProperties.getRealtime();
+      if (realtimeClient == null) {
+        return ProviderTestResult.builder()
+            .success(false)
+            .message("全双工语音客户端未初始化")
+            .model(realtime != null ? realtime.getModel() : null)
+            .build();
+      }
+      return realtimeClient.testConnection(realtime);
     } finally {
       rwLock.readLock().unlock();
     }
@@ -573,6 +640,7 @@ public class LlmProviderConfigService {
     try {
       VoiceInterviewProperties.AsrConfig asr = voiceProperties.getAsr();
       VoiceInterviewProperties.OpenAiTtsConfig tts = voiceProperties.getTts();
+      VoiceInterviewProperties.RealtimeConfig realtime = voiceProperties.getRealtime();
       if (request.url() != null) asr.setUrl(request.url());
       if (request.model() != null) asr.setModel(request.model());
       if (request.language() != null) asr.setLanguage(request.language());
@@ -585,6 +653,7 @@ public class LlmProviderConfigService {
       if (request.apiKey() != null) {
         asr.setApiKey(request.apiKey());
         tts.setApiKey(request.apiKey());
+        if (realtime != null) realtime.setApiKey(request.apiKey());
         updateEnvValue("PROVIDER_OPENAI_AUDIO_API_KEY", request.apiKey());
       }
 
@@ -604,12 +673,14 @@ public class LlmProviderConfigService {
     try {
       VoiceInterviewProperties.AsrConfig asr = voiceProperties.getAsr();
       VoiceInterviewProperties.OpenAiTtsConfig tts = voiceProperties.getTts();
+      VoiceInterviewProperties.RealtimeConfig realtime = voiceProperties.getRealtime();
       if (request.model() != null) tts.setModel(request.model());
       if (request.voice() != null) tts.setVoice(request.voice());
       if (request.speed() != null) tts.setSpeed(request.speed());
       if (request.apiKey() != null) {
         tts.setApiKey(request.apiKey());
         asr.setApiKey(request.apiKey());
+        if (realtime != null) realtime.setApiKey(request.apiKey());
         updateEnvValue("PROVIDER_OPENAI_AUDIO_API_KEY", request.apiKey());
       }
 
@@ -619,6 +690,39 @@ public class LlmProviderConfigService {
         asrService.reload(voiceProperties);
       }
       log.info("Updated TTS config");
+    } finally {
+      rwLock.writeLock().unlock();
+    }
+  }
+
+  public void updateRealtimeConfig(RealtimeConfigRequest request) {
+    rwLock.writeLock().lock();
+    try {
+      VoiceInterviewProperties.RealtimeConfig realtime = voiceProperties.getRealtime();
+      VoiceInterviewProperties.AsrConfig asr = voiceProperties.getAsr();
+      VoiceInterviewProperties.OpenAiTtsConfig tts = voiceProperties.getTts();
+      if (request.enabled() != null) realtime.setEnabled(request.enabled());
+      if (request.baseUrl() != null) realtime.setBaseUrl(request.baseUrl());
+      if (request.model() != null) realtime.setModel(request.model());
+      if (request.voice() != null) realtime.setVoice(request.voice());
+      if (request.transcriptionModel() != null) realtime.setTranscriptionModel(request.transcriptionModel());
+      if (request.language() != null) realtime.setLanguage(request.language());
+      if (request.turnDetectionType() != null) realtime.setTurnDetectionType(request.turnDetectionType());
+      if (request.turnDetectionThreshold() != null) realtime.setTurnDetectionThreshold(request.turnDetectionThreshold());
+      if (request.turnDetectionSilenceDurationMs() != null) {
+        realtime.setTurnDetectionSilenceDurationMs(request.turnDetectionSilenceDurationMs());
+      }
+      if (request.apiKey() != null && !request.apiKey().isBlank()) {
+        realtime.setApiKey(request.apiKey());
+        asr.setApiKey(request.apiKey());
+        tts.setApiKey(request.apiKey());
+        updateEnvValue("PROVIDER_OPENAI_AUDIO_API_KEY", request.apiKey());
+        asrService.reload(voiceProperties);
+        ttsService.reload(voiceProperties);
+      }
+
+      writeRealtimeConfigToYaml(realtime);
+      log.info("Updated realtime voice config");
     } finally {
       rwLock.writeLock().unlock();
     }
@@ -1228,6 +1332,23 @@ public class LlmProviderConfigService {
       values.put("voice", tts.getVoice());
       values.put("speed", tts.getSpeed());
       editor.setBlock(new String[]{"app", "voice-interview"}, "tts", values);
+    });
+  }
+
+  private void writeRealtimeConfigToYaml(VoiceInterviewProperties.RealtimeConfig realtime) {
+    mutateYamlText(ErrorCode.VOICE_CONFIG_WRITE_FAILED, "写入全双工语音配置失败", editor -> {
+      LinkedHashMap<String, Object> values = new LinkedHashMap<>();
+      values.put("enabled", realtime.isEnabled());
+      values.put("base-url", realtime.getBaseUrl());
+      values.put("model", realtime.getModel());
+      values.put("api-key", "${PROVIDER_OPENAI_AUDIO_API_KEY}");
+      values.put("voice", realtime.getVoice());
+      values.put("transcription-model", realtime.getTranscriptionModel());
+      values.put("language", realtime.getLanguage());
+      values.put("turn-detection-type", realtime.getTurnDetectionType());
+      values.put("turn-detection-threshold", realtime.getTurnDetectionThreshold());
+      values.put("turn-detection-silence-duration-ms", realtime.getTurnDetectionSilenceDurationMs());
+      editor.setBlock(new String[]{"app", "voice-interview"}, "realtime", values);
     });
   }
 
