@@ -847,12 +847,22 @@ public class LlmProviderConfigService {
     return requestBody;
   }
 
-  /** 与运行时 OpenAiEmbeddingOptions 保持一致，携带 dimensions，确保测试结果反映真实调用情况。 */
-  private Map<String, Object> buildEmbeddingTestRequestBody(String model, Integer dimensions) {
+  /**
+   * 默认不带 dimensions：SiliconFlow 的 BAAI/bge-m3 等固定维度模型收到 dimensions 会直接返回 400
+   * （code 20015 "The parameter is invalid"），只有 Qwen3-Embedding 等模型支持该参数。
+   */
+  private Map<String, Object> buildEmbeddingTestRequestBody(String model) {
     Map<String, Object> requestBody = new LinkedHashMap<>();
     requestBody.put("model", model);
     requestBody.put("input", List.of("向量模型连通性测试"));
-    requestBody.put("dimensions", resolveEmbeddingDimensions(dimensions));
+    return requestBody;
+  }
+
+  private Map<String, Object> buildEmbeddingTestRequestBody(String model, Integer dimensions) {
+    Map<String, Object> requestBody = buildEmbeddingTestRequestBody(model);
+    if (dimensions != null) {
+      requestBody.put("dimensions", dimensions);
+    }
     return requestBody;
   }
 
@@ -978,7 +988,7 @@ public class LlmProviderConfigService {
           ? buildEmbeddingTestUrls(config.baseUrl())
           : buildConnectivityTestUrls(config.baseUrl());
       Map<String, Object> requestBody = embeddingPurpose
-          ? buildEmbeddingTestRequestBody(testModel, config.embeddingDimensions())
+          ? buildEmbeddingTestRequestBody(testModel)
           : buildConnectivityTestRequestBody(testModel);
       String lastFailureMessage = "Unknown error";
 
@@ -990,7 +1000,8 @@ public class LlmProviderConfigService {
               .retrieve()
               .toEntity(String.class);
           if (embeddingPurpose) {
-            ProviderTestResult result = evaluateEmbeddingTest(response.getBody(), config, testModel);
+            ProviderTestResult result = testEmbeddingResponse(
+                restClient, id, targetUrl, testModel, config, response.getBody());
             if (result.success()) {
               log.info("Provider embedding test succeeded: providerId={}, baseUrl={}, targetUrl={}, model={}, dimensions={}",
                   id, config.baseUrl(), targetUrl, testModel, result.dimensions());
@@ -1065,36 +1076,76 @@ public class LlmProviderConfigService {
     return failure;
   }
 
-  private ProviderTestResult evaluateEmbeddingTest(
-      String responseBody, ProviderRuntimeConfig config, String model) {
-    int actualDimensions = extractEmbeddingDimension(responseBody);
-    if (actualDimensions <= 0) {
+  /**
+   * 先请求不带 dimensions 的向量接口；原生维度与配置不一致时，再带 dimensions 重试一次，
+   * 与运行时 DimensionAwareEmbeddingModel 的策略保持一致。
+   */
+  private ProviderTestResult testEmbeddingResponse(
+      RestClient restClient, String providerId, String targetUrl, String model,
+      ProviderRuntimeConfig config, String responseBody) {
+    int expectedDimensions = resolveEmbeddingDimensions(config.embeddingDimensions());
+    int nativeDimensions = extractEmbeddingDimension(responseBody);
+    if (nativeDimensions <= 0) {
       return ProviderTestResult.builder()
           .success(false)
           .message("向量接口已响应，但响应中没有 data[0].embedding，无法确认向量能力")
           .model(model)
           .build();
     }
-    int expectedDimensions = resolveEmbeddingDimensions(config.embeddingDimensions());
-    if (actualDimensions != expectedDimensions) {
+    if (nativeDimensions == expectedDimensions) {
+      return embeddingSuccessResult(model, nativeDimensions, false);
+    }
+
+    // 原生维度与配置不一致：尝试用 dimensions 参数让服务商输出配置维度
+    ResponseEntity<String> sizedResponse;
+    try {
+      sizedResponse = restClient.post()
+          .uri(URI.create(targetUrl))
+          .body(buildEmbeddingTestRequestBody(model, expectedDimensions))
+          .retrieve()
+          .toEntity(String.class);
+    } catch (RestClientResponseException e) {
+      log.warn(
+          "Provider embedding test failed with dimensions parameter: providerId={}, targetUrl={}, model={}, status={}, body={}",
+          providerId, targetUrl, model, e.getStatusCode().value(),
+          abbreviate(e.getResponseBodyAsString()), e);
       return ProviderTestResult.builder()
           .success(false)
           .message(String.format(
-              "向量模型 %s 可访问，但实际返回 %d 维，与配置的 %d 维不一致，请把向量维度改为 %d",
-              model, actualDimensions, expectedDimensions, actualDimensions))
+              "向量模型 %s 原生返回 %d 维，服务商不接受 dimensions 参数（HTTP %s），与配置的 %d 维不一致；当前知识库索引要求 %d 维，请更换输出 %d 维的向量模型",
+              model, nativeDimensions, e.getStatusCode().value(), expectedDimensions,
+              INDEX_EMBEDDING_DIMENSIONS, INDEX_EMBEDDING_DIMENSIONS))
           .model(model)
-          .dimensions(actualDimensions)
+          .dimensions(nativeDimensions)
           .build();
     }
-    String message = String.format("连接成功，向量模型 %s 可用（%d 维）", model, actualDimensions);
-    if (actualDimensions != INDEX_EMBEDDING_DIMENSIONS) {
-      message += String.format("；注意：当前知识库索引要求 %d 维，该模型不能用于知识库向量化", INDEX_EMBEDDING_DIMENSIONS);
+    int sizedDimensions = extractEmbeddingDimension(sizedResponse.getBody());
+    if (sizedDimensions == expectedDimensions) {
+      return embeddingSuccessResult(model, sizedDimensions, true);
+    }
+    return ProviderTestResult.builder()
+        .success(false)
+        .message(String.format(
+            "向量模型 %s 返回 %d 维，与配置的 %d 维不一致，且服务商未按 dimensions 参数调整；当前知识库索引要求 %d 维，请更换输出 %d 维的向量模型",
+            model, sizedDimensions, expectedDimensions,
+            INDEX_EMBEDDING_DIMENSIONS, INDEX_EMBEDDING_DIMENSIONS))
+        .model(model)
+        .dimensions(sizedDimensions)
+        .build();
+  }
+
+  private ProviderTestResult embeddingSuccessResult(String model, int dimensions, boolean resized) {
+    String message = String.format("连接成功，向量模型 %s 可用（%d 维%s）",
+        model, dimensions, resized ? "，已通过 dimensions 参数调整" : "");
+    if (dimensions != INDEX_EMBEDDING_DIMENSIONS) {
+      message += String.format("；注意：当前知识库索引要求 %d 维，该模型不能用于知识库向量化",
+          INDEX_EMBEDDING_DIMENSIONS);
     }
     return ProviderTestResult.builder()
         .success(true)
         .message(message)
         .model(model)
-        .dimensions(actualDimensions)
+        .dimensions(dimensions)
         .build();
   }
 

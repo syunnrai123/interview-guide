@@ -286,11 +286,18 @@ public class LlmProviderRegistry {
             providerId, config.baseUrl(), config.embeddingModel());
 
         OpenAIClient openAiClient = ApiPathResolver.buildOpenAiClient(config.baseUrl(), config.apiKey());
-        OpenAiEmbeddingOptions options = OpenAiEmbeddingOptions.builder()
-            .model(config.embeddingModel())
-            .dimensions(resolveEmbeddingDimensions(config.embeddingDimensions()))
-            .build();
+        int dimensions = resolveEmbeddingDimensions(config.embeddingDimensions());
+        // 部分服务商/模型（如 SiliconFlow 的 BAAI/bge-m3）不接受 dimensions 参数，默认不带；
+        // 原生维度与配置不一致时再带 dimensions 重试，由 DimensionAwareEmbeddingModel 自适应
+        EmbeddingModel nativeModel = buildOpenAiEmbeddingModel(openAiClient,
+            OpenAiEmbeddingOptions.builder().model(config.embeddingModel()).build());
+        EmbeddingModel sizedModel = buildOpenAiEmbeddingModel(openAiClient,
+            OpenAiEmbeddingOptions.builder().model(config.embeddingModel()).dimensions(dimensions).build());
 
+        return new DimensionAwareEmbeddingModel(providerId, nativeModel, sizedModel, dimensions);
+    }
+
+    private EmbeddingModel buildOpenAiEmbeddingModel(OpenAIClient openAiClient, OpenAiEmbeddingOptions options) {
         return OpenAiEmbeddingModel.builder()
             .openAiClient(openAiClient)
             .metadataMode(MetadataMode.NONE)

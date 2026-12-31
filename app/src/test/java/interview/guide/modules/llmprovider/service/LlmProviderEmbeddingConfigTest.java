@@ -290,24 +290,36 @@ class LlmProviderEmbeddingConfigTest {
     private HttpServer server;
     private final List<String> paths = new ArrayList<>();
     private final List<String> bodies = new ArrayList<>();
-    private int embeddingDimensions = 1024;
+    // 不带 dimensions 时返回的维度；带 dimensions 时返回 sizedEmbeddingDimensions（默认与 native 相同）
+    private int nativeEmbeddingDimensions = 1024;
+    private int sizedEmbeddingDimensions = -1;
     private int chatStatus = 200;
     private int embeddingStatus = 200;
+    private int sizedEmbeddingStatus = 200;
     private LlmProviderConfigService service;
 
     @BeforeEach
     void startServer() throws IOException {
       server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
       server.createContext("/", exchange -> {
-        paths.add(exchange.getRequestURI().getPath());
-        bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-        boolean embedding = exchange.getRequestURI().getPath().endsWith("/embeddings");
-        int status = embedding ? embeddingStatus : chatStatus;
-        String body = embedding
-            ? "{\"object\":\"list\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":["
-                + String.join(",", Collections.nCopies(embeddingDimensions, "0.01")) + "]}],\"model\":\"probe\"}"
-            : "{\"id\":\"chatcmpl-test\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,"
-                + "\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}";
+        String path = exchange.getRequestURI().getPath();
+        String requestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        paths.add(path);
+        bodies.add(requestBody);
+        boolean embedding = path.endsWith("/embeddings");
+        boolean sized = requestBody.contains("\"dimensions\"");
+        int status = embedding ? (sized ? sizedEmbeddingStatus : embeddingStatus) : chatStatus;
+        String body;
+        if (embedding) {
+          int dimensions = sized
+              ? (sizedEmbeddingDimensions > 0 ? sizedEmbeddingDimensions : nativeEmbeddingDimensions)
+              : nativeEmbeddingDimensions;
+          body = "{\"object\":\"list\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":["
+              + String.join(",", Collections.nCopies(dimensions, "0.01")) + "]}],\"model\":\"probe\"}";
+        } else {
+          body = "{\"id\":\"chatcmpl-test\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,"
+              + "\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}";
+        }
         if (status != 200) {
           body = "{\"message\":\"Model does not exist\",\"type\":\"invalid_request_error\"}";
         }
@@ -346,7 +358,7 @@ class LlmProviderEmbeddingConfigTest {
     }
 
     @Test
-    @DisplayName("向量用途只请求 embeddings 并报告实际维度")
+    @DisplayName("向量用途只请求 embeddings，且默认不携带 dimensions")
     void embeddingProviderCallsEmbeddingsEndpoint() {
       stub("BAAI/bge-m3", true, "BAAI/bge-m3", 1024);
 
@@ -355,24 +367,60 @@ class LlmProviderEmbeddingConfigTest {
       assertThat(result.success()).isTrue();
       assertThat(result.dimensions()).isEqualTo(1024);
       assertThat(result.model()).isEqualTo("BAAI/bge-m3");
-      assertThat(result.message()).contains("向量模型 BAAI/bge-m3 可用").contains("1024 维");
+      assertThat(result.message()).contains("向量模型 BAAI/bge-m3 可用").contains("1024 维")
+          .doesNotContain("dimensions");
       assertThat(paths).containsExactly("/v1/embeddings");
       assertThat(bodies).singleElement().asString()
-          .contains("\"model\":\"BAAI/bge-m3\"").contains("\"input\"").contains("\"dimensions\":1024");
+          .contains("\"model\":\"BAAI/bge-m3\"").contains("\"input\"").doesNotContain("dimensions");
     }
 
     @Test
-    @DisplayName("向量模型实际维度与配置不一致时测试失败并提示修正")
-    void embeddingProviderReportsDimensionMismatch() {
+    @DisplayName("原生维度与配置不一致时带 dimensions 重试并报告调整结果")
+    void embeddingProviderRetriesWithDimensionsWhenNativeDimensionDiffers() {
+      stub("qwen-embedding", true, "Qwen/Qwen3-Embedding-0.6B", 1024);
+      nativeEmbeddingDimensions = 8;
+      sizedEmbeddingDimensions = 1024;
+
+      ProviderTestResult result = service.testProvider("qwen-embedding");
+
+      assertThat(result.success()).isTrue();
+      assertThat(result.dimensions()).isEqualTo(1024);
+      assertThat(result.message()).contains("已通过 dimensions 参数调整");
+      assertThat(paths).containsExactly("/v1/embeddings", "/v1/embeddings");
+      assertThat(bodies.get(0)).doesNotContain("dimensions");
+      assertThat(bodies.get(1)).contains("\"dimensions\":1024");
+    }
+
+    @Test
+    @DisplayName("服务商忽略 dimensions 参数时测试失败并提示更换模型")
+    void embeddingProviderFailsWhenDimensionsIgnored() {
       stub("BAAI/bge-m3", true, "BAAI/bge-m3", 1024);
-      embeddingDimensions = 8;
+      nativeEmbeddingDimensions = 8;
+      sizedEmbeddingDimensions = 8;
 
       ProviderTestResult result = service.testProvider("BAAI/bge-m3");
 
       assertThat(result.success()).isFalse();
       assertThat(result.dimensions()).isEqualTo(8);
-      assertThat(result.message()).contains("实际返回 8 维").contains("配置的 1024 维").contains("改为 8");
-      assertThat(paths).containsExactly("/v1/embeddings");
+      assertThat(result.message()).contains("返回 8 维").contains("与配置的 1024 维不一致")
+          .contains("未按 dimensions 参数调整");
+      assertThat(paths).containsExactly("/v1/embeddings", "/v1/embeddings");
+    }
+
+    @Test
+    @DisplayName("服务商拒绝 dimensions 参数时给出明确提示")
+    void embeddingProviderFailsWhenDimensionsRejected() {
+      stub("BAAI/bge-m3", true, "BAAI/bge-m3", 1024);
+      nativeEmbeddingDimensions = 8;
+      sizedEmbeddingStatus = 400;
+
+      ProviderTestResult result = service.testProvider("BAAI/bge-m3");
+
+      assertThat(result.success()).isFalse();
+      assertThat(result.dimensions()).isEqualTo(8);
+      assertThat(result.message()).contains("原生返回 8 维").contains("服务商不接受 dimensions 参数")
+          .contains("HTTP 400");
+      assertThat(paths).containsExactly("/v1/embeddings", "/v1/embeddings");
     }
 
     @Test

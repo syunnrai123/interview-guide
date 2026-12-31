@@ -156,6 +156,25 @@ class LlmProviderConfigServiceTest {
             assertTrue(body.containsKey("messages"));
             assertTrue(!body.containsKey("temperature"));
         }
+
+        @Test
+        @DisplayName("向量测试请求体默认不带 dimensions，避免固定维度模型返回参数错误")
+        void embeddingRequestBodyOmitsDimensionsByDefault() throws Exception {
+            Map<String, Object> body = invokeEmbeddingRequestBody("BAAI/bge-m3");
+
+            assertEquals("BAAI/bge-m3", body.get("model"));
+            assertTrue(body.containsKey("input"));
+            assertFalse(body.containsKey("dimensions"));
+        }
+
+        @Test
+        @DisplayName("向量测试请求体可显式携带 dimensions，用于让支持截断的模型输出配置维度")
+        void embeddingRequestBodyCarriesDimensionsWhenRequested() throws Exception {
+            Map<String, Object> body = invokeEmbeddingRequestBody("Qwen/Qwen3-Embedding-0.6B", 1024);
+
+            assertEquals("Qwen/Qwen3-Embedding-0.6B", body.get("model"));
+            assertEquals(1024, body.get("dimensions"));
+        }
     }
 
     @Nested
@@ -537,5 +556,20 @@ class LlmProviderConfigServiceTest {
         );
         method.setAccessible(true);
         return (Map<String, Object>) method.invoke(service, model);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> invokeEmbeddingRequestBody(Object... args)
+        throws NoSuchMethodException, InvocationTargetException, IllegalAccessException {
+        Class<?>[] paramTypes = new Class<?>[args.length];
+        for (int i = 0; i < args.length; i++) {
+            paramTypes[i] = args[i].getClass();
+        }
+        Method method = LlmProviderConfigService.class.getDeclaredMethod(
+            "buildEmbeddingTestRequestBody",
+            paramTypes
+        );
+        method.setAccessible(true);
+        return (Map<String, Object>) method.invoke(service, args);
     }
 }
