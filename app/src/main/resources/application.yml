@@ -316,21 +316,33 @@ app:
         min-questions: ${APP_VOICE_INTERVIEW_PHASE_HR_MIN_QUESTIONS:2}
         max-questions: ${APP_VOICE_INTERVIEW_PHASE_HR_MAX_QUESTIONS:5}
 
-    # OpenAI Realtime 兼容协议 ASR（WebSocket，服务端 VAD 断句 + 实时字幕）
-    # 任何实现 OpenAI Realtime 事件协议的服务均可接入
+    # 半双工语音面试 ASR。protocol 决定接入方式：
+    # REALTIME_WS=OpenAI Realtime 兼容协议（WebSocket，服务端 VAD 断句 + 实时字幕），任何实现该事件协议的服务均可接入；
+    # HTTP_TRANSCRIPTION=OpenAI /audio/transcriptions 兼容 HTTP 端点（如 SiliconFlow 的 FunAudioLLM/SenseVoiceSmall），
+    # 后端按能量静音在本地切段后整段转写，只有定稿字幕、没有实时增量
     asr:
+      protocol: ${APP_VOICE_ASR_PROTOCOL:REALTIME_WS}
+      # REALTIME_WS 填 WebSocket 地址；HTTP_TRANSCRIPTION 填 Base URL（如 https://api.siliconflow.cn/v1），也可填完整的转写地址
       url: wss://api.openai.com/v1/realtime
       model: gpt-4o-transcribe
-      api-key: ${PROVIDER_OPENAI_AUDIO_API_KEY:}
+      # HTTP_TRANSCRIPTION 可用 PROVIDER_ASR_HTTP_API_KEY 单独配置密钥（ASR 与 TTS 不是同一家服务商时），未设置则沿用共享密钥
+      api-key: ${PROVIDER_ASR_HTTP_API_KEY:${PROVIDER_OPENAI_AUDIO_API_KEY:}}
       language: zh
-      # OpenAI 官方为 pcm16；其他兼容服务按其要求配置（如 pcm）
+      # OpenAI 官方为 pcm16；其他兼容服务按其要求配置（如 pcm）。仅 REALTIME_WS 使用
       format: pcm16
       sample-rate: 16000
       enable-turn-detection: true
       turn-detection-type: server_vad
       turn-detection-threshold: 0.5
-      # 静音多久判为一句结束；中文面试思考停顿常见 2-3s，设 2000 避免句中切段
+      # 静音多久判为一句结束；中文面试思考停顿常见 2-3s，设 2000 避免句中切段。HTTP_TRANSCRIPTION 下作为本地切段时长
       turn-detection-silence-duration-ms: ${APP_VOICE_ASR_SILENCE_MS:2000}
+      # 以下仅 HTTP_TRANSCRIPTION 使用：本地能量 VAD 参数
+      # 帧 RMS 能量阈值（0~1），超过视为语音，越小越灵敏；环境噪音大误触发时调大
+      vad-energy-threshold: ${APP_VOICE_ASR_VAD_ENERGY_THRESHOLD:0.015}
+      # 段内语音不足该时长（毫秒）视为噪声丢弃
+      vad-min-speech-ms: ${APP_VOICE_ASR_VAD_MIN_SPEECH_MS:250}
+      # 单段最长时长（毫秒），超过强制截段
+      vad-max-segment-ms: ${APP_VOICE_ASR_VAD_MAX_SEGMENT_MS:20000}
 
     # OpenAI /v1/audio/speech 兼容端点 TTS（PCM 输出固定 24 kHz 16 位小端单声道）
     tts:

@@ -117,7 +117,7 @@ class RealtimeAsrServiceTest {
     var errors = new ArrayList<Throwable>();
     asrService.startTranscription("text-only", text -> {}, errors::add);
     assertThat(errors).hasSize(1);
-    assertInstanceOf(RealtimeAsrService.MissingApiKeyException.class, errors.getFirst());
+    assertInstanceOf(InterviewSpeechRecognizer.MissingApiKeyException.class, errors.getFirst());
     assertThat(errors.getFirst().getMessage()).contains("ASR API Key");
     assertThat(asrService.hasActiveSession("text-only")).isFalse();
     verify(httpClient, never()).newWebSocket(any(), any());

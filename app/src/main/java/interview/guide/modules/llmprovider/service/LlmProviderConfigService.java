@@ -24,8 +24,10 @@ import interview.guide.modules.llmprovider.model.LlmProviderEntity;
 import interview.guide.modules.llmprovider.repository.LlmGlobalSettingRepository;
 import interview.guide.modules.llmprovider.repository.LlmProviderRepository;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
+import interview.guide.modules.voiceinterview.model.AsrProtocol;
+import interview.guide.modules.voiceinterview.service.AsrProtocolRouter;
+import interview.guide.modules.voiceinterview.service.HttpTranscriptionAsrService;
 import interview.guide.modules.voiceinterview.service.OpenAiRealtimeClient;
-import interview.guide.modules.voiceinterview.service.RealtimeAsrService;
 import interview.guide.modules.voiceinterview.service.OpenAiTtsService;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
@@ -75,6 +77,9 @@ public class LlmProviderConfigService {
   // pgvector 表固定为 1024 维，向量用途的 Provider 只有输出该维度才能用于知识库
   private static final int INDEX_EMBEDDING_DIMENSIONS = 1024;
   private static final ObjectMapper JSON = JsonMapper.builder().build();
+  // ASR / TTS / 全双工在 Realtime 协议下共用一把语音密钥；HTTP 整段转写可独立配置
+  private static final String SHARED_AUDIO_API_KEY_ENV = "PROVIDER_OPENAI_AUDIO_API_KEY";
+  private static final String HTTP_ASR_API_KEY_ENV = "PROVIDER_ASR_HTTP_API_KEY";
 
   private final LlmProviderProperties properties;
   private final LlmProviderRegistry registry;
@@ -85,7 +90,7 @@ public class LlmProviderConfigService {
   private final String envPath;
   private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
   private final VoiceInterviewProperties voiceProperties;
-  private final RealtimeAsrService asrService;
+  private final AsrProtocolRouter asrService;
   private final OpenAiTtsService ttsService;
   private final OpenAiRealtimeClient realtimeClient;
 
@@ -97,7 +102,7 @@ public class LlmProviderConfigService {
       LlmGlobalSettingRepository globalSettingRepository,
       ApiKeyEncryptionService encryptionService,
       VoiceInterviewProperties voiceProperties,
-      RealtimeAsrService asrService,
+      AsrProtocolRouter asrService,
       OpenAiTtsService ttsService,
       OpenAiRealtimeClient realtimeClient) {
     this.properties = properties;
@@ -120,7 +125,7 @@ public class LlmProviderConfigService {
       LlmGlobalSettingRepository globalSettingRepository,
       ApiKeyEncryptionService encryptionService,
       VoiceInterviewProperties voiceProperties,
-      RealtimeAsrService asrService,
+      AsrProtocolRouter asrService,
       OpenAiTtsService ttsService) {
     this(properties, registry, providerRepository, globalSettingRepository, encryptionService,
         voiceProperties, asrService, ttsService, null);
@@ -130,7 +135,7 @@ public class LlmProviderConfigService {
       LlmProviderProperties properties,
       LlmProviderRegistry registry,
       VoiceInterviewProperties voiceProperties,
-      RealtimeAsrService asrService,
+      AsrProtocolRouter asrService,
       OpenAiTtsService ttsService) {
     this(properties, registry, null, null, null, voiceProperties, asrService, ttsService, null);
   }
@@ -139,7 +144,7 @@ public class LlmProviderConfigService {
       LlmProviderProperties properties,
       LlmProviderRegistry registry,
       VoiceInterviewProperties voiceProperties,
-      RealtimeAsrService asrService,
+      AsrProtocolRouter asrService,
       OpenAiTtsService ttsService,
       OpenAiRealtimeClient realtimeClient) {
     this(properties, registry, null, null, null, voiceProperties, asrService, ttsService, realtimeClient);
@@ -306,6 +311,7 @@ public class LlmProviderConfigService {
     try {
       VoiceInterviewProperties.AsrConfig asr = voiceProperties.getAsr();
       return AsrConfigDTO.builder()
+          .protocol(asr.getProtocol())
           .url(asr.getUrl())
           .model(asr.getModel())
           .maskedApiKey(maskApiKey(asr.getApiKey()))
@@ -316,6 +322,9 @@ public class LlmProviderConfigService {
           .turnDetectionType(asr.getTurnDetectionType())
           .turnDetectionThreshold(asr.getTurnDetectionThreshold())
           .turnDetectionSilenceDurationMs(asr.getTurnDetectionSilenceDurationMs())
+          .vadEnergyThreshold(asr.getVadEnergyThreshold())
+          .vadMinSpeechMs(asr.getVadMinSpeechMs())
+          .vadMaxSegmentMs(asr.getVadMaxSegmentMs())
           .build();
     } finally {
       rwLock.readLock().unlock();
@@ -377,6 +386,9 @@ public class LlmProviderConfigService {
     rwLock.readLock().lock();
     try {
       VoiceInterviewProperties.AsrConfig asr = voiceProperties.getAsr();
+      if (asr.getProtocol() == AsrProtocol.HTTP_TRANSCRIPTION) {
+        return testHttpTranscription(asr);
+      }
       try {
         java.net.URI wsUri = java.net.URI.create(asr.getUrl());
         String host = wsUri.getHost();
@@ -399,6 +411,35 @@ public class LlmProviderConfigService {
       }
     } finally {
       rwLock.readLock().unlock();
+    }
+  }
+
+  /**
+   * HTTP 整段转写协议用一段探针音频真实调用转写端点，可同时验证 URL、密钥与模型权限。
+   */
+  private ProviderTestResult testHttpTranscription(VoiceInterviewProperties.AsrConfig asr) {
+    if (asr.getApiKey() == null || asr.getApiKey().isBlank()) {
+      return ProviderTestResult.builder()
+          .success(false)
+          .message("尚未配置 ASR API Key")
+          .model(asr.getModel())
+          .build();
+    }
+    try {
+      asrService.transcribe(HttpTranscriptionAsrService.buildProbeWav(asr.getSampleRate()));
+      return ProviderTestResult.builder()
+          .success(true)
+          .message("转写接口可达，密钥与模型可用: " + asr.getModel())
+          .model(asr.getModel())
+          .build();
+    } catch (Exception e) {
+      // 连接测试由管理员主动触发且不含用户音频，与全双工连接测试一致，附带截断后的上游错误
+      return ProviderTestResult.builder()
+          .success(false)
+          .message("ASR 转写测试失败: " + HttpTranscriptionAsrService.describeFailure(e)
+              + " - " + abbreviate(e.getMessage()))
+          .model(asr.getModel())
+          .build();
     }
   }
 
@@ -641,6 +682,8 @@ public class LlmProviderConfigService {
       VoiceInterviewProperties.AsrConfig asr = voiceProperties.getAsr();
       VoiceInterviewProperties.OpenAiTtsConfig tts = voiceProperties.getTts();
       VoiceInterviewProperties.RealtimeConfig realtime = voiceProperties.getRealtime();
+      AsrProtocol previousProtocol = asr.getProtocol();
+      if (request.protocol() != null) asr.setProtocol(request.protocol());
       if (request.url() != null) asr.setUrl(request.url());
       if (request.model() != null) asr.setModel(request.model());
       if (request.language() != null) asr.setLanguage(request.language());
@@ -650,16 +693,27 @@ public class LlmProviderConfigService {
       if (request.turnDetectionType() != null) asr.setTurnDetectionType(request.turnDetectionType());
       if (request.turnDetectionThreshold() != null) asr.setTurnDetectionThreshold(request.turnDetectionThreshold());
       if (request.turnDetectionSilenceDurationMs() != null) asr.setTurnDetectionSilenceDurationMs(request.turnDetectionSilenceDurationMs());
+      if (request.vadEnergyThreshold() != null) asr.setVadEnergyThreshold(request.vadEnergyThreshold());
+      if (request.vadMinSpeechMs() != null) asr.setVadMinSpeechMs(request.vadMinSpeechMs());
+      if (request.vadMaxSegmentMs() != null) asr.setVadMaxSegmentMs(request.vadMaxSegmentMs());
       if (request.apiKey() != null) {
         asr.setApiKey(request.apiKey());
-        tts.setApiKey(request.apiKey());
-        if (realtime != null) realtime.setApiKey(request.apiKey());
-        updateEnvValue("PROVIDER_OPENAI_AUDIO_API_KEY", request.apiKey());
+        if (isHttpTranscription(asr)) {
+          // HTTP 转写常与 TTS 不是同一家服务商，密钥独立保存，不扩散到 TTS / 全双工
+          updateEnvValue(HTTP_ASR_API_KEY_ENV, request.apiKey());
+        } else {
+          tts.setApiKey(request.apiKey());
+          if (realtime != null) realtime.setApiKey(request.apiKey());
+          updateEnvValue(SHARED_AUDIO_API_KEY_ENV, request.apiKey());
+        }
+      } else if (previousProtocol == AsrProtocol.HTTP_TRANSCRIPTION && !isHttpTranscription(asr)) {
+        // 从 HTTP 切回 WebSocket 且未填密钥：恢复与 TTS 共用的密钥，避免继续沿用 HTTP 的独立密钥
+        asr.setApiKey(tts.getApiKey());
       }
 
       writeAsrConfigToYaml(asr);
       asrService.reload(voiceProperties);
-      if (request.apiKey() != null) {
+      if (request.apiKey() != null && !isHttpTranscription(asr)) {
         ttsService.reload(voiceProperties);
       }
       log.info("Updated ASR config");
@@ -679,9 +733,11 @@ public class LlmProviderConfigService {
       if (request.speed() != null) tts.setSpeed(request.speed());
       if (request.apiKey() != null) {
         tts.setApiKey(request.apiKey());
-        asr.setApiKey(request.apiKey());
+        if (!isHttpTranscription(asr)) {
+          asr.setApiKey(request.apiKey());
+        }
         if (realtime != null) realtime.setApiKey(request.apiKey());
-        updateEnvValue("PROVIDER_OPENAI_AUDIO_API_KEY", request.apiKey());
+        updateEnvValue(SHARED_AUDIO_API_KEY_ENV, request.apiKey());
       }
 
       writeTtsConfigToYaml(tts);
@@ -714,9 +770,11 @@ public class LlmProviderConfigService {
       }
       if (request.apiKey() != null && !request.apiKey().isBlank()) {
         realtime.setApiKey(request.apiKey());
-        asr.setApiKey(request.apiKey());
+        if (!isHttpTranscription(asr)) {
+          asr.setApiKey(request.apiKey());
+        }
         tts.setApiKey(request.apiKey());
-        updateEnvValue("PROVIDER_OPENAI_AUDIO_API_KEY", request.apiKey());
+        updateEnvValue(SHARED_AUDIO_API_KEY_ENV, request.apiKey());
         asrService.reload(voiceProperties);
         ttsService.reload(voiceProperties);
       }
@@ -1309,9 +1367,13 @@ public class LlmProviderConfigService {
   private void writeAsrConfigToYaml(VoiceInterviewProperties.AsrConfig asr) {
     mutateYamlText(ErrorCode.VOICE_CONFIG_WRITE_FAILED, "写入 ASR 配置失败", editor -> {
       LinkedHashMap<String, Object> values = new LinkedHashMap<>();
+      values.put("protocol", asr.getProtocol());
       values.put("url", asr.getUrl());
       values.put("model", asr.getModel());
-      values.put("api-key", "${PROVIDER_OPENAI_AUDIO_API_KEY}");
+      // HTTP 转写的密钥独立存放，未设置时回退到共享密钥
+      values.put("api-key", isHttpTranscription(asr)
+          ? "${" + HTTP_ASR_API_KEY_ENV + ":${" + SHARED_AUDIO_API_KEY_ENV + ":}}"
+          : "${" + SHARED_AUDIO_API_KEY_ENV + "}");
       values.put("language", asr.getLanguage());
       values.put("format", asr.getFormat());
       values.put("sample-rate", asr.getSampleRate());
@@ -1319,8 +1381,15 @@ public class LlmProviderConfigService {
       values.put("turn-detection-type", asr.getTurnDetectionType());
       values.put("turn-detection-threshold", asr.getTurnDetectionThreshold());
       values.put("turn-detection-silence-duration-ms", asr.getTurnDetectionSilenceDurationMs());
+      values.put("vad-energy-threshold", asr.getVadEnergyThreshold());
+      values.put("vad-min-speech-ms", asr.getVadMinSpeechMs());
+      values.put("vad-max-segment-ms", asr.getVadMaxSegmentMs());
       editor.setBlock(new String[]{"app", "voice-interview"}, "asr", values);
     });
+  }
+
+  private static boolean isHttpTranscription(VoiceInterviewProperties.AsrConfig asr) {
+    return asr.getProtocol() == AsrProtocol.HTTP_TRANSCRIPTION;
   }
 
   private void writeTtsConfigToYaml(VoiceInterviewProperties.OpenAiTtsConfig tts) {

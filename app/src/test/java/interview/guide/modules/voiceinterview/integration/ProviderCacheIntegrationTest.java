@@ -8,7 +8,7 @@ import interview.guide.modules.llmprovider.repository.LlmGlobalSettingRepository
 import interview.guide.modules.llmprovider.repository.LlmProviderRepository;
 import interview.guide.modules.llmprovider.service.ApiKeyEncryptionService;
 import interview.guide.modules.llmprovider.service.LlmProviderConfigService;
-import interview.guide.modules.voiceinterview.service.RealtimeAsrService;
+import interview.guide.modules.voiceinterview.service.AsrProtocolRouter;
 import interview.guide.modules.voiceinterview.service.OpenAiTtsService;
 import interview.guide.modules.voiceinterview.service.OpenAiRealtimeClient;
 import java.util.concurrent.CompletableFuture;
@@ -38,7 +38,7 @@ class ProviderCacheIntegrationTest {
   @Autowired private ApiKeyEncryptionService encryption;
   @Autowired private PlatformTransactionManager manager;
   @MockitoBean private OpenAiTtsService tts;
-  @MockitoBean private RealtimeAsrService asr;
+  @MockitoBean private AsrProtocolRouter asr;
   @MockitoBean private OpenAiRealtimeClient realtimeClient;
 
   @Test

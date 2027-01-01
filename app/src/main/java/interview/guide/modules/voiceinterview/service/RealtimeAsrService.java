@@ -34,7 +34,7 @@ import java.util.function.Consumer;
  */
 @Slf4j
 @Service
-public class RealtimeAsrService {
+public class RealtimeAsrService implements InterviewSpeechRecognizer {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
@@ -83,6 +83,7 @@ public class RealtimeAsrService {
             .build();
     }
 
+    @Override
     public void reload(VoiceInterviewProperties voiceInterviewProperties) {
         applyAsrConfig(voiceInterviewProperties.getAsr());
         log.info("RealtimeAsrService reloaded: model={}, url={}", model, url);
@@ -160,6 +161,7 @@ public class RealtimeAsrService {
         startTranscription(sessionId, onFinal, onPartial, null, onError);
     }
 
+    @Override
     public void startTranscription(
             String sessionId,
             Consumer<String> onFinal,
@@ -182,6 +184,7 @@ public class RealtimeAsrService {
         restartTranscription(sessionId, onFinal, onPartial, null, onError);
     }
 
+    @Override
     public void restartTranscription(
             String sessionId,
             Consumer<String> onFinal,
@@ -218,12 +221,6 @@ public class RealtimeAsrService {
             }
 
             log.warn("[Session: {}] ASR reconnection may not be fully ready after 1 second", sessionId);
-        }
-    }
-
-    public static final class MissingApiKeyException extends IllegalStateException {
-        public MissingApiKeyException() {
-            super("请先配置 ASR API Key");
         }
     }
 
@@ -290,6 +287,7 @@ public class RealtimeAsrService {
      * @param audioData Raw PCM audio bytes
      * @throws IllegalStateException if session does not exist
      */
+    @Override
     public void sendAudio(String sessionId, byte[] audioData) {
         AsrSession session = sessions.get(sessionId);
         if (session == null) {
@@ -328,6 +326,7 @@ public class RealtimeAsrService {
      *
      * @param sessionId Session identifier
      */
+    @Override
     public void stopTranscription(String sessionId) {
         synchronized (lockForSession(sessionId)) {
             AsrSession session = sessions.remove(sessionId);
@@ -353,6 +352,7 @@ public class RealtimeAsrService {
         return sessions.containsKey(sessionId);
     }
 
+    @Override
     public boolean isReady(String sessionId) {
         AsrSession session = sessions.get(sessionId);
         return session != null && session.isReady();

@@ -12,7 +12,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import type { UserSession } from '../types/auth';
 import type {
   DefaultProvider, ProviderPreset, ProviderItem, UpdateProviderRequest,
-  ProviderTestResult, AsrConfig, TtsConfig, AsrConfigRequest, TtsConfigRequest,
+  ProviderTestResult, AsrConfig, TtsConfig, AsrConfigRequest, TtsConfigRequest, AsrProtocol,
   RealtimeConfig, RealtimeConfigRequest,
 } from '../types/llmProvider';
 
@@ -466,6 +466,7 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
   const openAsrModal = () => {
     if (!asrConfig) return;
     setAsrForm({
+      protocol: asrConfig.protocol ?? 'REALTIME_WS',
       url: asrConfig.url,
       model: asrConfig.model,
       language: asrConfig.language,
@@ -475,6 +476,9 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
       turnDetectionType: asrConfig.turnDetectionType,
       turnDetectionThreshold: asrConfig.turnDetectionThreshold,
       turnDetectionSilenceDurationMs: asrConfig.turnDetectionSilenceDurationMs,
+      vadEnergyThreshold: asrConfig.vadEnergyThreshold,
+      vadMinSpeechMs: asrConfig.vadMinSpeechMs,
+      vadMaxSegmentMs: asrConfig.vadMaxSegmentMs,
     });
     setShowVoiceModal('asr');
   };
@@ -533,6 +537,9 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
       setTestingAsr(false);
     }
   };
+
+  const asrIsHttp = (asrConfig?.protocol ?? 'REALTIME_WS') === 'HTTP_TRANSCRIPTION';
+  const asrFormIsHttp = (asrForm.protocol ?? 'REALTIME_WS') === 'HTTP_TRANSCRIPTION';
 
   const openRealtimeModal = () => {
     if (!realtimeConfig) return;
@@ -863,16 +870,24 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                             <h3 className="truncate text-sm font-semibold text-slate-800 dark:text-white">
                               ASR 语音识别
                             </h3>
-                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">实时语音转写配置</p>
+                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                              {asrIsHttp ? 'HTTP 分段转写（本地断句）' : '实时语音转写配置'}
+                            </p>
                           </div>
                         </div>
                         <StatusBadge icon={<Mic className="h-3 w-3" />}>语音服务</StatusBadge>
                       </div>
 
                       <dl className={DETAILS_CLASS}>
-                        <ConfigRow label="WebSocket URL" value={asrConfig.url} title={asrConfig.url} emphasis />
+                        <ConfigRow label="接入协议" value={asrIsHttp ? 'HTTP 整段转写' : 'Realtime WebSocket'} />
+                        <ConfigRow
+                          label={asrIsHttp ? '接口 Base URL' : 'WebSocket URL'}
+                          value={asrConfig.url}
+                          title={asrConfig.url}
+                          emphasis
+                        />
                         <ConfigRow label="识别模型" value={asrConfig.model} title={asrConfig.model} emphasis />
-                        <ConfigRow label="识别语言" value={asrConfig.language} />
+                        <ConfigRow label="识别语言" value={asrConfig.language || '自动检测'} />
                         <ConfigRow label="采样率" value={`${asrConfig.sampleRate}Hz`} />
                         <ConfigRow
                           label="API Key"
@@ -1371,14 +1386,27 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                   <div className="space-y-4">
                     <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">连接配置</p>
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">WebSocket URL</label>
+                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">接入协议</label>
+                      <select value={asrForm.protocol ?? 'REALTIME_WS'} onChange={(e) => setAsrForm(f => ({ ...f, protocol: e.target.value as AsrProtocol }))}
+                        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow">
+                        <option value="REALTIME_WS">Realtime WebSocket（服务端断句，实时字幕）</option>
+                        <option value="HTTP_TRANSCRIPTION">HTTP 整段转写（本地断句，仅定稿字幕）</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">{asrFormIsHttp ? '接口 Base URL' : 'WebSocket URL'}</label>
                       <input type="text" value={asrForm.url || ''} onChange={(e) => setAsrForm(f => ({ ...f, url: e.target.value }))}
+                        placeholder={asrFormIsHttp ? 'https://api.siliconflow.cn/v1' : 'wss://api.openai.com/v1/realtime'}
                         className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                      {asrFormIsHttp && (
+                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">填到 /v1 的 Base URL 即可，将请求其 /audio/transcriptions；也可直接填完整的转写地址</p>
+                      )}
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Model</label>
                         <input type="text" value={asrForm.model || ''} onChange={(e) => setAsrForm(f => ({ ...f, model: e.target.value }))}
+                          placeholder={asrFormIsHttp ? 'FunAudioLLM/SenseVoiceSmall' : undefined}
                           className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
                       </div>
                       <div>
@@ -1386,21 +1414,29 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                         <input type="password" value={asrForm.apiKey || ''} onChange={(e) => setAsrForm(f => ({ ...f, apiKey: e.target.value }))}
                           placeholder="留空则保持原值"
                           className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                        {asrFormIsHttp && (
+                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">独立保存，不会覆盖 TTS / 全双工的密钥</p>
+                        )}
                       </div>
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Language</label>
                       <input type="text" value={asrForm.language || ''} onChange={(e) => setAsrForm(f => ({ ...f, language: e.target.value }))}
                         className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                      {asrFormIsHttp && (
+                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">SenseVoiceSmall 等模型自动识别语言，可留空</p>
+                      )}
                     </div>
 
                     <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider pt-2">音频参数</p>
                     <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Format</label>
-                        <input type="text" value={asrForm.format || ''} onChange={(e) => setAsrForm(f => ({ ...f, format: e.target.value }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
-                      </div>
+                      {!asrFormIsHttp && (
+                        <div>
+                          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Format</label>
+                          <input type="text" value={asrForm.format || ''} onChange={(e) => setAsrForm(f => ({ ...f, format: e.target.value }))}
+                            className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                        </div>
+                      )}
                       <div>
                         <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Sample Rate</label>
                         <input type="number" value={asrForm.sampleRate || 0} onChange={(e) => setAsrForm(f => ({ ...f, sampleRate: Number(e.target.value) }))}
@@ -1408,34 +1444,69 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                       </div>
                     </div>
 
-                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider pt-2">VAD 参数</p>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Turn Detection</label>
-                        <select value={asrForm.enableTurnDetection ? 'true' : 'false'} onChange={(e) => setAsrForm(f => ({ ...f, enableTurnDetection: e.target.value === 'true' }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow">
-                          <option value="true">Enabled</option>
-                          <option value="false">Disabled</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Detection Type</label>
-                        <input type="text" value={asrForm.turnDetectionType || ''} onChange={(e) => setAsrForm(f => ({ ...f, turnDetectionType: e.target.value }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Threshold</label>
-                        <input type="number" step="0.1" value={asrForm.turnDetectionThreshold || 0} onChange={(e) => setAsrForm(f => ({ ...f, turnDetectionThreshold: Number(e.target.value) }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Silence Duration (ms)</label>
-                        <input type="number" value={asrForm.turnDetectionSilenceDurationMs || 0} onChange={(e) => setAsrForm(f => ({ ...f, turnDetectionSilenceDurationMs: Number(e.target.value) }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
-                      </div>
-                    </div>
+                    {asrFormIsHttp ? (
+                      <>
+                        <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider pt-2">本地断句参数</p>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Silence Duration (ms)</label>
+                            <input type="number" value={asrForm.turnDetectionSilenceDurationMs || 0} onChange={(e) => setAsrForm(f => ({ ...f, turnDetectionSilenceDurationMs: Number(e.target.value) }))}
+                              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">能量阈值 (0~1)</label>
+                            <input type="number" step="0.001" min="0" max="1" value={asrForm.vadEnergyThreshold || 0} onChange={(e) => setAsrForm(f => ({ ...f, vadEnergyThreshold: Number(e.target.value) }))}
+                              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">最短有效语音 (ms)</label>
+                            <input type="number" value={asrForm.vadMinSpeechMs || 0} onChange={(e) => setAsrForm(f => ({ ...f, vadMinSpeechMs: Number(e.target.value) }))}
+                              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">单段最长 (ms)</label>
+                            <input type="number" value={asrForm.vadMaxSegmentMs || 0} onChange={(e) => setAsrForm(f => ({ ...f, vadMaxSegmentMs: Number(e.target.value) }))}
+                              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                          </div>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          静音多久判为一段结束；能量阈值越小越灵敏，环境噪音大误触发时调大。该协议只有定稿字幕：说完一段后才显示识别结果，没有实时增量。
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider pt-2">VAD 参数</p>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Turn Detection</label>
+                            <select value={asrForm.enableTurnDetection ? 'true' : 'false'} onChange={(e) => setAsrForm(f => ({ ...f, enableTurnDetection: e.target.value === 'true' }))}
+                              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow">
+                              <option value="true">Enabled</option>
+                              <option value="false">Disabled</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Detection Type</label>
+                            <input type="text" value={asrForm.turnDetectionType || ''} onChange={(e) => setAsrForm(f => ({ ...f, turnDetectionType: e.target.value }))}
+                              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Threshold</label>
+                            <input type="number" step="0.1" value={asrForm.turnDetectionThreshold || 0} onChange={(e) => setAsrForm(f => ({ ...f, turnDetectionThreshold: Number(e.target.value) }))}
+                              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Silence Duration (ms)</label>
+                            <input type="number" value={asrForm.turnDetectionSilenceDurationMs || 0} onChange={(e) => setAsrForm(f => ({ ...f, turnDetectionSilenceDurationMs: Number(e.target.value) }))}
+                              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                          </div>
+                        </div>
+                      </>
+                    )}
                   </div>
                 ) : showVoiceModal === 'tts' ? (
                   <div className="space-y-4">

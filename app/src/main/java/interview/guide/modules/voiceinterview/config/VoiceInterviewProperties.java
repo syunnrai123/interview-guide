@@ -3,6 +3,7 @@ package interview.guide.modules.voiceinterview.config;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Min;
+import interview.guide.modules.voiceinterview.model.AsrProtocol;
 import lombok.Data;
 import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -111,10 +112,13 @@ public class VoiceInterviewProperties {
     }
 
     /**
-     * OpenAI Realtime 兼容协议的流式 ASR 配置（WebSocket，服务端 VAD 断句 + 实时字幕）。
+     * 半双工语音面试的 ASR 配置，由 {@link AsrProtocol} 协议决定接入方式。
+     * REALTIME_WS：OpenAI Realtime 兼容协议（WebSocket，服务端 VAD 断句 + 实时字幕）；
+     * HTTP_TRANSCRIPTION：OpenAI /audio/transcriptions 兼容端点（本地能量 VAD 分段后整段转写）。
      */
     @Data
     public static class AsrConfig {
+        private AsrProtocol protocol = AsrProtocol.REALTIME_WS;
         private String url = "wss://api.openai.com/v1/realtime";
         private String model = "gpt-4o-transcribe";
         private String apiKey;
@@ -124,7 +128,14 @@ public class VoiceInterviewProperties {
         private boolean enableTurnDetection = true;
         private String turnDetectionType = "server_vad";
         private float turnDetectionThreshold = 0.5f;
+        /** 静音多久判为一句结束；REALTIME_WS 交给服务端 VAD，HTTP_TRANSCRIPTION 作为本地切段时长 */
         private int turnDetectionSilenceDurationMs = 1000;
+        /** HTTP_TRANSCRIPTION 专用：帧 RMS 能量阈值（0~1），超过视为语音，越小越灵敏 */
+        private float vadEnergyThreshold = 0.015f;
+        /** HTTP_TRANSCRIPTION 专用：段内语音不足该时长（毫秒）视为噪声丢弃 */
+        private int vadMinSpeechMs = 250;
+        /** HTTP_TRANSCRIPTION 专用：单段最长时长（毫秒），超过强制截段 */
+        private int vadMaxSegmentMs = 20000;
     }
 
     /**
