@@ -13,7 +13,7 @@ import type { UserSession } from '../types/auth';
 import type {
   DefaultProvider, ProviderPreset, ProviderItem, UpdateProviderRequest,
   ProviderTestResult, AsrConfig, TtsConfig, AsrConfigRequest, TtsConfigRequest, AsrProtocol,
-  RealtimeConfig, RealtimeConfigRequest,
+  RealtimeConfig, RealtimeConfigRequest, EdgeVoice, TtsProtocol,
 } from '../types/llmProvider';
 
 type ConfigRowProps = {
@@ -23,6 +23,32 @@ type ConfigRowProps = {
   monospace?: boolean;
   emphasis?: boolean;
 };
+
+const INPUT_CLASS = `w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-900
+  transition-shadow focus:border-primary-400 focus:outline-none focus:ring-2 focus:ring-primary-500/50
+  dark:border-slate-600 dark:bg-slate-700 dark:text-white`;
+
+const TTS_PROTOCOL_LABELS: Record<TtsProtocol, string> = {
+  OPENAI: 'OpenAI 兼容端点',
+  EDGE_TTS: 'Edge 在线合成（免密钥）',
+};
+
+// 切到 Edge 协议但音色仍是 OpenAI 音色名（如 alloy）时使用的默认中文音色；判定规则与后端一致
+const DEFAULT_EDGE_VOICE = 'zh-CN-XiaoxiaoNeural';
+const EDGE_VOICE_PATTERN = /^[a-z]{2,}(-[A-Z][a-z]{3})?-[A-Z]{2,}-.+Neural$/;
+
+function genderLabel(gender: string) {
+  return gender === 'Female' ? '女声' : gender === 'Male' ? '男声' : gender;
+}
+
+/** 语言代码转中文名（zh → 中文），运行环境不支持时回退为代码本身 */
+function languageDisplayName(language: string) {
+  try {
+    return new Intl.DisplayNames(['zh-CN'], { type: 'language' }).of(language) ?? language;
+  } catch {
+    return language;
+  }
+}
 
 type StatusBadgeProps = {
   icon: ReactNode;
@@ -153,6 +179,12 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
   const [showVoiceModal, setShowVoiceModal] = useState<'asr' | 'tts' | 'realtime' | null>(null);
   const [testingAsr, setTestingAsr] = useState(false);
   const [asrTestResult, setAsrTestResult] = useState<ProviderTestResult | null>(null);
+  const [testingTts, setTestingTts] = useState(false);
+  const [ttsTestResult, setTtsTestResult] = useState<ProviderTestResult | null>(null);
+  const [edgeVoices, setEdgeVoices] = useState<EdgeVoice[] | null>(null);
+  const [edgeVoicesLoading, setEdgeVoicesLoading] = useState(false);
+  // 为 null 时音色语言跟随当前表单音色；用户手动切换语言后才固定
+  const [edgeVoiceLanguageOverride, setEdgeVoiceLanguageOverride] = useState<string | null>(null);
   const [testingRealtime, setTestingRealtime] = useState(false);
   const [realtimeTestResult, setRealtimeTestResult] = useState<ProviderTestResult | null>(null);
   const [voiceSaving, setVoiceSaving] = useState(false);
@@ -485,12 +517,43 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
 
   const openTtsModal = () => {
     if (!ttsConfig) return;
-    setTtsForm({
-      model: ttsConfig.model,
-      voice: ttsConfig.voice,
-      speed: ttsConfig.speed,
-    });
+    const protocol = ttsConfig.protocol ?? 'OPENAI';
+    const voice = protocol === 'EDGE_TTS' && !EDGE_VOICE_PATTERN.test(ttsConfig.voice)
+      ? DEFAULT_EDGE_VOICE
+      : ttsConfig.voice;
+    setTtsForm({ protocol, model: ttsConfig.model, voice, speed: ttsConfig.speed });
+    setEdgeVoiceLanguageOverride(null);
     setShowVoiceModal('tts');
+    if (protocol === 'EDGE_TTS') {
+      void loadEdgeVoices();
+    }
+  };
+
+  /** 音色列表来自微软在线服务，失败时保留手输，不影响保存 */
+  const loadEdgeVoices = async () => {
+    if (edgeVoices || edgeVoicesLoading) return;
+    setEdgeVoicesLoading(true);
+    try {
+      setEdgeVoices(await llmProviderApi.listEdgeVoices());
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '获取 Edge 音色列表失败', 'error');
+    } finally {
+      setEdgeVoicesLoading(false);
+    }
+  };
+
+  // 音色随协议切换而回退时，音色语言由派生逻辑自动跟随，无需单独同步
+  const switchTtsProtocol = (protocol: TtsProtocol) => {
+    setTtsForm(f => ({
+      ...f,
+      protocol,
+      voice: protocol === 'EDGE_TTS' && !EDGE_VOICE_PATTERN.test(f.voice ?? '')
+        ? DEFAULT_EDGE_VOICE
+        : f.voice,
+    }));
+    if (protocol === 'EDGE_TTS') {
+      void loadEdgeVoices();
+    }
   };
 
   const handleSaveAsr = async () => {
@@ -540,6 +603,38 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
 
   const asrIsHttp = (asrConfig?.protocol ?? 'REALTIME_WS') === 'HTTP_TRANSCRIPTION';
   const asrFormIsHttp = (asrForm.protocol ?? 'REALTIME_WS') === 'HTTP_TRANSCRIPTION';
+
+  const ttsIsEdge = (ttsConfig?.protocol ?? 'OPENAI') === 'EDGE_TTS';
+  const ttsFormIsEdge = (ttsForm.protocol ?? 'OPENAI') === 'EDGE_TTS';
+  const edgeVoiceLanguages = useMemo(() => (
+    Array.from(new Set((edgeVoices ?? []).map(voice => voice.locale.split('-')[0]))).sort()
+  ), [edgeVoices]);
+  const edgeVoiceLanguage = edgeVoiceLanguageOverride ?? ((ttsForm.voice ?? '').split('-')[0] || 'zh');
+  // 优先只列正式发布的音色；该语言没有正式音色时退而列出全部
+  const visibleEdgeVoices = useMemo(() => {
+    const languageVoices = (edgeVoices ?? []).filter(voice => voice.locale.startsWith(`${edgeVoiceLanguage}-`));
+    const released = languageVoices.filter(voice => voice.status === 'GA');
+    return released.length > 0 ? released : languageVoices;
+  }, [edgeVoices, edgeVoiceLanguage]);
+  const selectedEdgeVoice = useMemo(() => (
+    (edgeVoices ?? []).find(voice => voice.shortName === ttsForm.voice) ?? null
+  ), [edgeVoices, ttsForm.voice]);
+
+  const handleTestTts = async () => {
+    setTestingTts(true);
+    setTtsTestResult(null);
+    try {
+      setTtsTestResult(await llmProviderApi.testTts());
+    } catch (err) {
+      setTtsTestResult({
+        success: false,
+        message: err instanceof Error ? err.message : '连接测试失败',
+        model: '',
+      });
+    } finally {
+      setTestingTts(false);
+    }
+  };
 
   const openRealtimeModal = () => {
     if (!realtimeConfig) return;
@@ -956,25 +1051,46 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                             <h3 className="truncate text-sm font-semibold text-slate-800 dark:text-white">
                               TTS 语音合成
                             </h3>
-                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">文本转语音输出配置</p>
+                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                              {ttsIsEdge ? '微软 Edge 在线合成，免 API Key' : '文本转语音输出配置'}
+                            </p>
                           </div>
                         </div>
                         <StatusBadge icon={<Volume2 className="h-3 w-3" />}>语音服务</StatusBadge>
                       </div>
 
                       <dl className={DETAILS_CLASS}>
-                        <ConfigRow label="合成模型" value={ttsConfig.model} title={ttsConfig.model} emphasis />
+                        <ConfigRow label="接入协议" value={TTS_PROTOCOL_LABELS[ttsConfig.protocol ?? 'OPENAI']} />
+                        {!ttsIsEdge && (
+                          <ConfigRow label="合成模型" value={ttsConfig.model} title={ttsConfig.model} emphasis />
+                        )}
                         <ConfigRow label="音色" value={ttsConfig.voice} title={ttsConfig.voice} emphasis />
                         <ConfigRow label="语速" value={ttsConfig.speed} />
                         <ConfigRow label="采样率" value={`${ttsConfig.sampleRate}Hz`} />
                         <ConfigRow
                           label="API Key"
-                          value={ttsConfig.maskedApiKey}
+                          value={ttsIsEdge ? '无需密钥' : ttsConfig.maskedApiKey}
                           title={ttsConfig.maskedApiKey}
                           monospace
                           emphasis
                         />
                       </dl>
+
+                      {ttsTestResult && (
+                        <div className={`mb-3 px-3 py-2 rounded-lg text-xs font-medium ${
+                          ttsTestResult.success
+                            ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300'
+                        }`}>
+                          <div className="flex items-center gap-1.5">
+                            {ttsTestResult.success
+                              ? <CheckCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                              : <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                            }
+                            <span>{ttsTestResult.message}</span>
+                          </div>
+                        </div>
+                      )}
 
                       {canEditSettings && (
                         <div className={ACTION_BAR_CLASS}>
@@ -984,6 +1100,17 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                             编辑
+                          </button>
+                          <button
+                            onClick={handleTestTts}
+                            disabled={testingTts}
+                            className={`${ACTION_BUTTON_CLASS} text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20`}
+                          >
+                            {testingTts
+                              ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              : <RefreshCw className="w-3.5 h-3.5" />
+                            }
+                            测试
                           </button>
                         </div>
                       )}
@@ -1511,31 +1638,78 @@ export default function SettingsPage({ authEnabled = false, session = null }: Se
                 ) : showVoiceModal === 'tts' ? (
                   <div className="space-y-4">
                     <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">连接配置</p>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Model</label>
-                        <input type="text" value={ttsForm.model || ''} onChange={(e) => setTtsForm(f => ({ ...f, model: e.target.value }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">API Key <span className="text-slate-400 font-normal">(留空不改)</span></label>
-                        <input type="password" value={ttsForm.apiKey || ''} onChange={(e) => setTtsForm(f => ({ ...f, apiKey: e.target.value }))}
-                          placeholder="留空则保持原值"
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
-                      </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">接入协议</label>
+                      <select value={ttsForm.protocol ?? 'OPENAI'} onChange={(e) => switchTtsProtocol(e.target.value as TtsProtocol)}
+                        className={INPUT_CLASS}>
+                        <option value="OPENAI">OpenAI 兼容端点（/audio/speech）</option>
+                        <option value="EDGE_TTS">微软 Edge 在线合成（免 API Key）</option>
+                      </select>
                     </div>
+                    {!ttsFormIsEdge && (
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Model</label>
+                          <input type="text" value={ttsForm.model || ''} onChange={(e) => setTtsForm(f => ({ ...f, model: e.target.value }))}
+                            className={INPUT_CLASS} />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">API Key <span className="text-slate-400 font-normal">(留空不改)</span></label>
+                          <input type="password" value={ttsForm.apiKey || ''} onChange={(e) => setTtsForm(f => ({ ...f, apiKey: e.target.value }))}
+                            placeholder="留空则保持原值"
+                            className={INPUT_CLASS} />
+                        </div>
+                      </div>
+                    )}
 
                     <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider pt-2">语音参数</p>
+                    {ttsFormIsEdge && (
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">音色语言</label>
+                        <select value={edgeVoiceLanguage} onChange={(e) => setEdgeVoiceLanguageOverride(e.target.value)} className={INPUT_CLASS}>
+                          {(edgeVoiceLanguages.length > 0 ? edgeVoiceLanguages : [edgeVoiceLanguage]).map(language => (
+                            <option key={language} value={language}>{languageDisplayName(language)}（{language}）</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Voice</label>
-                        <input type="text" value={ttsForm.voice || ''} onChange={(e) => setTtsForm(f => ({ ...f, voice: e.target.value }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                        {ttsFormIsEdge && visibleEdgeVoices.length > 0 ? (
+                          <select value={ttsForm.voice || ''} onChange={(e) => setTtsForm(f => ({ ...f, voice: e.target.value }))}
+                            className={INPUT_CLASS}>
+                            {!visibleEdgeVoices.some(voice => voice.shortName === ttsForm.voice) && (
+                              <option value={ttsForm.voice || DEFAULT_EDGE_VOICE}>{ttsForm.voice || DEFAULT_EDGE_VOICE}</option>
+                            )}
+                            {visibleEdgeVoices.map(voice => (
+                              <option key={voice.shortName} value={voice.shortName}>
+                                {voice.friendlyName || voice.shortName} · {genderLabel(voice.gender)}
+                                {voice.status !== 'GA' ? '（预览）' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input type="text" value={ttsForm.voice || ''} onChange={(e) => setTtsForm(f => ({ ...f, voice: e.target.value }))}
+                            placeholder={ttsFormIsEdge ? DEFAULT_EDGE_VOICE : undefined}
+                            className={INPUT_CLASS} />
+                        )}
+                        {ttsFormIsEdge && (
+                          <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
+                            {edgeVoicesLoading
+                              ? '正在加载音色列表…'
+                              : selectedEdgeVoice
+                                ? `${selectedEdgeVoice.shortName}${selectedEdgeVoice.personalityTags.length > 0 ? ` · ${selectedEdgeVoice.personalityTags.join(' / ')}` : ''}`
+                                : edgeVoices
+                                  ? '该语言下没有可用音色，可直接手输音色名'
+                                  : '音色列表暂不可用，可直接手输音色名'}
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Speed</label>
                         <input type="number" step="0.1" value={ttsForm.speed || 0} onChange={(e) => setTtsForm(f => ({ ...f, speed: Number(e.target.value) }))}
-                          className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-400 transition-shadow" />
+                          className={INPUT_CLASS} />
                       </div>
                     </div>
                     <p className="text-xs text-slate-400 dark:text-slate-500">输出为 PCM 24 kHz 16 位单声道</p>

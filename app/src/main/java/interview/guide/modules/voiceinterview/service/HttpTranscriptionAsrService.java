@@ -3,6 +3,7 @@ package interview.guide.modules.voiceinterview.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openai.errors.OpenAIInvalidDataException;
 import com.openai.errors.OpenAIServiceException;
 import com.openai.models.audio.AudioResponseFormat;
 import interview.guide.common.log.ErrorLogSanitizer;
@@ -29,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -311,15 +313,28 @@ public class HttpTranscriptionAsrService implements InterviewSpeechRecognizer {
     Throwable current = e;
     while (current != null) {
       if (current instanceof OpenAIServiceException serviceException) {
-        String label = Stream.of(serviceException.type(), serviceException.code())
-            .flatMap(Optional::stream)
-            .filter(value -> !value.isBlank())
-            .collect(Collectors.joining("/"));
-        return "HTTP " + serviceException.statusCode() + (label.isEmpty() ? "" : " [" + label + "]");
+        return "HTTP " + serviceException.statusCode() + errorLabel(serviceException);
       }
       current = current.getCause() == current ? null : current.getCause();
     }
     return ErrorLogSanitizer.summarize(e);
+  }
+
+  /** 第三方兼容服务的错误体常缺少 type 或 code，SDK 访问缺失字段会直接抛异常，因此逐个字段容错。 */
+  private static String errorLabel(OpenAIServiceException exception) {
+    String label = Stream.of(optionalField(exception::type), optionalField(exception::code))
+        .flatMap(Optional::stream)
+        .filter(value -> !value.isBlank())
+        .collect(Collectors.joining("/"));
+    return label.isEmpty() ? "" : " [" + label + "]";
+  }
+
+  private static Optional<String> optionalField(Supplier<Optional<String>> accessor) {
+    try {
+      return accessor.get();
+    } catch (OpenAIInvalidDataException e) {
+      return Optional.empty();
+    }
   }
 
   private String transcribeWithModel(byte[] wav) {

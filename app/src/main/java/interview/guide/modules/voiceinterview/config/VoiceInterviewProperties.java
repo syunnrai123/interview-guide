@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Min;
 import interview.guide.modules.voiceinterview.model.AsrProtocol;
+import interview.guide.modules.voiceinterview.model.TtsProtocol;
 import lombok.Data;
 import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -139,10 +140,13 @@ public class VoiceInterviewProperties {
     }
 
     /**
-     * OpenAI /v1/audio/speech 兼容端点的 TTS 配置（PCM 输出固定 24 kHz 16 位小端单声道）。
+     * 半双工语音面试的 TTS 配置，由 {@link TtsProtocol} 协议决定接入方式，voice 与 speed 两种协议共用。
+     * OPENAI：OpenAI /v1/audio/speech 兼容端点，需要 base-url、model 与 api-key，PCM 输出固定 24 kHz 16 位小端单声道；
+     * EDGE_TTS：微软 Edge 在线语音合成（免 API Key），voice 填音色短名（如 zh-CN-XiaoxiaoNeural）。
      */
     @Data
     public static class OpenAiTtsConfig {
+        private TtsProtocol protocol = TtsProtocol.OPENAI;
         private String baseUrl = "https://api.openai.com";
         private String model = "gpt-4o-mini-tts";
         private String apiKey;

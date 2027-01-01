@@ -9,6 +9,7 @@ import interview.guide.modules.llmprovider.dto.AsrConfigRequest;
 import interview.guide.modules.llmprovider.dto.CreateProviderRequest;
 import interview.guide.modules.llmprovider.dto.DefaultProviderDTO;
 import interview.guide.modules.llmprovider.dto.DefaultProviderResponse;
+import interview.guide.modules.llmprovider.dto.EdgeVoiceDTO;
 import interview.guide.modules.llmprovider.dto.ProviderDTO;
 import interview.guide.modules.llmprovider.dto.ProviderPresetResponse;
 import interview.guide.modules.llmprovider.dto.ProviderTestResult;
@@ -148,6 +149,18 @@ public class LlmProviderController {
   public Result<Void> updateTtsConfig(@RequestBody TtsConfigRequest request) {
     configService.updateTtsConfig(request);
     return Result.success();
+  }
+
+  @PostMapping("/voice/tts/test")
+  @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 10)
+  public Result<ProviderTestResult> testTtsConfig() {
+    return Result.success(configService.testTtsConfig());
+  }
+
+  @GetMapping("/voice/tts/edge-voices")
+  @RateLimit(dimension = RateLimit.Dimension.GLOBAL, count = 30)
+  public Result<List<EdgeVoiceDTO>> listEdgeTtsVoices() {
+    return Result.success(configService.listEdgeTtsVoices());
   }
 
   @PostMapping("/voice/asr/test")

@@ -9,7 +9,7 @@ import interview.guide.modules.llmprovider.repository.LlmProviderRepository;
 import interview.guide.modules.llmprovider.service.ApiKeyEncryptionService;
 import interview.guide.modules.llmprovider.service.LlmProviderConfigService;
 import interview.guide.modules.voiceinterview.service.AsrProtocolRouter;
-import interview.guide.modules.voiceinterview.service.OpenAiTtsService;
+import interview.guide.modules.voiceinterview.service.TtsProtocolRouter;
 import interview.guide.modules.voiceinterview.service.OpenAiRealtimeClient;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.DisplayName;
@@ -37,7 +37,7 @@ class ProviderCacheIntegrationTest {
   @Autowired private LlmGlobalSettingRepository settings;
   @Autowired private ApiKeyEncryptionService encryption;
   @Autowired private PlatformTransactionManager manager;
-  @MockitoBean private OpenAiTtsService tts;
+  @MockitoBean private TtsProtocolRouter tts;
   @MockitoBean private AsrProtocolRouter asr;
   @MockitoBean private OpenAiRealtimeClient realtimeClient;
 

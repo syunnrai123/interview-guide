@@ -1,5 +1,6 @@
 package interview.guide.modules.voiceinterview.service;
 
+import interview.guide.modules.llmprovider.dto.ProviderTestResult;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.openai.OpenAiAudioSpeechModel;
@@ -25,6 +26,9 @@ import java.time.Duration;
 @Slf4j
 @Service
 public class OpenAiTtsService implements InterviewSpeechSynthesizer {
+
+    /** 连接测试使用的固定探针文本 */
+    static final String PROBE_TEXT = "你好";
 
     // Runtime configuration values (loaded from VoiceInterviewProperties; setters kept for tests)
     private String baseUrl;
@@ -136,6 +140,51 @@ public class OpenAiTtsService implements InterviewSpeechSynthesizer {
             log.error("Failed to synthesize text ({} characters)", text.length(), e);
             return new byte[0];
         }
+    }
+
+    /**
+     * 用一句固定的探针文本真实调用合成端点，可同时验证 Base URL、密钥与模型。
+     */
+    @Override
+    public ProviderTestResult testConnection() {
+        if (apiKey == null || apiKey.isBlank() || speechModel == null) {
+            return ProviderTestResult.builder()
+                .success(false)
+                .message("尚未配置 TTS API Key")
+                .model(model)
+                .build();
+        }
+        try {
+            byte[] audioData = speechModel.call(new TextToSpeechPrompt(PROBE_TEXT, buildOptions()))
+                .getResult().getOutput();
+            if (audioData == null || audioData.length == 0) {
+                return ProviderTestResult.builder()
+                    .success(false)
+                    .message("TTS 服务未返回音频")
+                    .model(model)
+                    .build();
+            }
+            return ProviderTestResult.builder()
+                .success(true)
+                .message("TTS 合成成功: " + model + " / " + voice)
+                .model(model)
+                .build();
+        } catch (Exception e) {
+            // 探针文本固定且由管理员主动触发，与 ASR 连接测试一致，附带脱敏后的上游错误
+            return ProviderTestResult.builder()
+                .success(false)
+                .message("TTS 合成失败: " + HttpTranscriptionAsrService.describeFailure(e)
+                    + " - " + abbreviate(e.getMessage()))
+                .model(model)
+                .build();
+        }
+    }
+
+    private static String abbreviate(String message) {
+        if (message == null) {
+            return "";
+        }
+        return message.length() <= 120 ? message : message.substring(0, 120) + "...";
     }
 
     /**

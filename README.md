@@ -135,7 +135,7 @@ InterviewGuide 是一个集成了简历分析、模拟面试（文字 + 语音�
 - **多 Provider 管理**：内置 DashScope、LM Studio、Kimi、DeepSeek、GLM 等 OpenAI 兼容 Provider 配置。
 - **默认模型切换**：支持在设置页切换默认聊天模型和默认向量模型，不需要频繁修改源码配置。
 - **单一用途约束**：一个 Provider 只承担聊天或向量一种功能，同时填写两种模型会被拒绝；升级时存量“两者兼有”的记录自动拆成两条（向量侧 ID 追加 `-embedding`）。Provider ID 允许含斜杠（如 `BAAI/bge-m3`），测试连接按用途分别请求 `chat/completions` 或 `embeddings`，向量用途会校验实际输出维度。
-- **语音服务配置**：实时识别支持两种接入协议——OpenAI Realtime 兼容协议（服务端 VAD 断句 + 实时字幕）与 OpenAI `/v1/audio/transcriptions` 兼容 HTTP 端点（后端能量 VAD 本地切段、整段转写，适用于 SenseVoiceSmall 等不支持 Realtime 的模型，只有定稿字幕）；语音合成走 OpenAI `/v1/audio/speech` 兼容端点（PCM 24 kHz）。设置页展示接入协议、实际模型与参数。
+- **语音服务配置**：实时识别支持两种接入协议——OpenAI Realtime 兼容协议（服务端 VAD 断句 + 实时字幕）与 OpenAI `/v1/audio/transcriptions` 兼容 HTTP 端点（后端能量 VAD 本地切段、整段转写，适用于 SenseVoiceSmall 等不支持 Realtime 的模型，只有定稿字幕）；语音合成同样支持两种接入协议——OpenAI `/v1/audio/speech` 兼容端点（PCM 24 kHz）与微软 Edge 在线语音合成（`EDGE_TTS`，与 [rany2/edge-tts](https://github.com/rany2/edge-tts) 同一上游，免 API Key，设置页可在线选择音色并测试合成）。设置页展示接入协议、实际模型与参数。
 - **配置存储**：聊天与向量 Provider 使用 PostgreSQL 持久化，API Key 加密存储。
 
 内置聊天预设与设置页共用 `application.yml` 中的模型目录，可手动输入自定义部署的模型 ID。百炼默认使用 Flash 档，也可选 Qwen4-Max。新部署可用 `AI_BAILIAN_BASE_URL` 指定百炼工作空间专属的 OpenAI 兼容地址。新部署的 GLM 使用标准 API。升级会保留已有 Coding Plan 的端点和模型。如需切换，可在设置页配置标准 API 地址、模型和相应密钥。LM Studio 的模型 ID 须与本机已加载的模型一致。
@@ -146,7 +146,7 @@ InterviewGuide 是一个集成了简历分析、模拟面试（文字 + 语音�
 
 存量向量按升级时配置的默认向量服务登记来源。滚动部署时，旧实例写入的分块缺少模型标识，会被新版数据库拒绝。请把向量写入任务交给新版实例，并在所有查询实例升级后再发起首次模型切换。若以前手动混用过模型，请先用确定的模型重新向量化受影响的知识库。设置页切换向量服务时会在后台按分块重建，查询继续使用当前索引，全部就绪后原子切换。失败可在设置页重试。再次选择原 Provider 可复用上一版向量，仅补算新增或变更的分块。要更换正在使用的模型或端点，请先用新的 Provider ID 添加目标配置。
 
-语音识别与语音合成统一走 OpenAI 兼容 audio 端点：ASR 由 `app.voice-interview.asr.protocol` 选择 `REALTIME_WS`（OpenAI Realtime 兼容协议的 WebSocket 服务）或 `HTTP_TRANSCRIPTION`（`/v1/audio/transcriptions` 兼容端点，URL 填到 `/v1` 的 Base URL，如 SiliconFlow 的 `https://api.siliconflow.cn/v1` + `FunAudioLLM/SenseVoiceSmall`；SenseVoiceSmall 等模型自动识别语言，`language` 可留空），TTS 使用 `/v1/audio/speech` 兼容端点。Realtime 协议下通过 `PROVIDER_OPENAI_AUDIO_API_KEY` 配置 ASR/TTS 共用密钥；HTTP 转写协议可用 `PROVIDER_ASR_HTTP_API_KEY` 单独配置 ASR 密钥（未设置则沿用共用密钥），不会覆盖 TTS。端点与模型可在 `app.voice-interview.asr/tts` 配置或设置页调整，任何实现相应 OpenAI 协议的服务均可接入。聊天模型可独立选择。本项目已接入 DeepSeek 聊天。官方另外提供文件转写、OCR、文件解析、联网搜索、URL 读取与内容审核。[DeepSeek 应用 API](https://api-docs.deepseek.com/guides/build_a_chatbot/)
+语音识别与语音合成统一走 OpenAI 兼容 audio 端点：ASR 由 `app.voice-interview.asr.protocol` 选择 `REALTIME_WS`（OpenAI Realtime 兼容协议的 WebSocket 服务）或 `HTTP_TRANSCRIPTION`（`/v1/audio/transcriptions` 兼容端点，URL 填到 `/v1` 的 Base URL，如 SiliconFlow 的 `https://api.siliconflow.cn/v1` + `FunAudioLLM/SenseVoiceSmall`；SenseVoiceSmall 等模型自动识别语言，`language` 可留空），TTS 由 `app.voice-interview.tts.protocol` 选择 `OPENAI`（`/v1/audio/speech` 兼容端点）或 `EDGE_TTS`（微软 Edge 在线语音合成，与 rany2/edge-tts 同一上游，免 API Key，音色填短名如 `zh-CN-XiaoxiaoNeural`；该协议依赖微软未公开接口，上游令牌算法变更时需同步 `EdgeTtsDrm`，可运行 `RUN_EDGE_TTS_LIVE=true ./gradlew :app:test --tests "*EdgeTtsLiveTest"` 排查）。Realtime 协议下通过 `PROVIDER_OPENAI_AUDIO_API_KEY` 配置 ASR/TTS 共用密钥；HTTP 转写协议可用 `PROVIDER_ASR_HTTP_API_KEY` 单独配置 ASR 密钥（未设置则沿用共用密钥），不会覆盖 TTS。端点与模型可在 `app.voice-interview.asr/tts` 配置或设置页调整，任何实现相应 OpenAI 协议的服务均可接入。聊天模型可独立选择。本项目已接入 DeepSeek 聊天。官方另外提供文件转写、OCR、文件解析、联网搜索、URL 读取与内容审核。[DeepSeek 应用 API](https://api-docs.deepseek.com/guides/build_a_chatbot/)
 
 ### TODO
 
