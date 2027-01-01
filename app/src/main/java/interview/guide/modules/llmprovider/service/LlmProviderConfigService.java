@@ -8,6 +8,7 @@ import interview.guide.common.exception.BusinessException;
 import interview.guide.common.exception.ErrorCode;
 import interview.guide.modules.llmprovider.dto.AsrConfigDTO;
 import interview.guide.modules.llmprovider.dto.AsrConfigRequest;
+import interview.guide.modules.llmprovider.dto.EdgeVoiceDTO;
 import interview.guide.modules.llmprovider.dto.CreateProviderRequest;
 import interview.guide.modules.llmprovider.dto.DefaultProviderDTO;
 import interview.guide.modules.llmprovider.dto.DefaultProviderResponse;
@@ -28,7 +29,7 @@ import interview.guide.modules.voiceinterview.model.AsrProtocol;
 import interview.guide.modules.voiceinterview.service.AsrProtocolRouter;
 import interview.guide.modules.voiceinterview.service.HttpTranscriptionAsrService;
 import interview.guide.modules.voiceinterview.service.OpenAiRealtimeClient;
-import interview.guide.modules.voiceinterview.service.OpenAiTtsService;
+import interview.guide.modules.voiceinterview.service.TtsProtocolRouter;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
@@ -91,7 +92,7 @@ public class LlmProviderConfigService {
   private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
   private final VoiceInterviewProperties voiceProperties;
   private final AsrProtocolRouter asrService;
-  private final OpenAiTtsService ttsService;
+  private final TtsProtocolRouter ttsService;
   private final OpenAiRealtimeClient realtimeClient;
 
   @Autowired
@@ -103,7 +104,7 @@ public class LlmProviderConfigService {
       ApiKeyEncryptionService encryptionService,
       VoiceInterviewProperties voiceProperties,
       AsrProtocolRouter asrService,
-      OpenAiTtsService ttsService,
+      TtsProtocolRouter ttsService,
       OpenAiRealtimeClient realtimeClient) {
     this.properties = properties;
     this.registry = registry;
@@ -126,7 +127,7 @@ public class LlmProviderConfigService {
       ApiKeyEncryptionService encryptionService,
       VoiceInterviewProperties voiceProperties,
       AsrProtocolRouter asrService,
-      OpenAiTtsService ttsService) {
+      TtsProtocolRouter ttsService) {
     this(properties, registry, providerRepository, globalSettingRepository, encryptionService,
         voiceProperties, asrService, ttsService, null);
   }
@@ -136,7 +137,7 @@ public class LlmProviderConfigService {
       LlmProviderRegistry registry,
       VoiceInterviewProperties voiceProperties,
       AsrProtocolRouter asrService,
-      OpenAiTtsService ttsService) {
+      TtsProtocolRouter ttsService) {
     this(properties, registry, null, null, null, voiceProperties, asrService, ttsService, null);
   }
 
@@ -145,7 +146,7 @@ public class LlmProviderConfigService {
       LlmProviderRegistry registry,
       VoiceInterviewProperties voiceProperties,
       AsrProtocolRouter asrService,
-      OpenAiTtsService ttsService,
+      TtsProtocolRouter ttsService,
       OpenAiRealtimeClient realtimeClient) {
     this(properties, registry, null, null, null, voiceProperties, asrService, ttsService, realtimeClient);
   }
@@ -336,6 +337,7 @@ public class LlmProviderConfigService {
     try {
       VoiceInterviewProperties.OpenAiTtsConfig tts = voiceProperties.getTts();
       return TtsConfigDTO.builder()
+          .protocol(tts.getProtocol())
           .provider("openai")
           .model(tts.getModel())
           .maskedApiKey(maskApiKey(tts.getApiKey()))
@@ -347,6 +349,26 @@ public class LlmProviderConfigService {
     } finally {
       rwLock.readLock().unlock();
     }
+  }
+
+  /**
+   * 用一句固定的探针文本真实调用当前协议的 TTS：OPENAI 可同时验证密钥、Base URL 与模型，
+   * EDGE_TTS 免密钥，验证的是网络与音色。
+   */
+  public ProviderTestResult testTtsConfig() {
+    rwLock.readLock().lock();
+    try {
+      return ttsService.testConnection();
+    } finally {
+      rwLock.readLock().unlock();
+    }
+  }
+
+  /**
+   * Edge 在线 TTS 的音色列表，供设置页在 EDGE_TTS 协议下选择。
+   */
+  public List<EdgeVoiceDTO> listEdgeTtsVoices() {
+    return ttsService.listEdgeVoices();
   }
 
   public RealtimeConfigDTO getRealtimeConfig() {
@@ -728,6 +750,7 @@ public class LlmProviderConfigService {
       VoiceInterviewProperties.AsrConfig asr = voiceProperties.getAsr();
       VoiceInterviewProperties.OpenAiTtsConfig tts = voiceProperties.getTts();
       VoiceInterviewProperties.RealtimeConfig realtime = voiceProperties.getRealtime();
+      if (request.protocol() != null) tts.setProtocol(request.protocol());
       if (request.model() != null) tts.setModel(request.model());
       if (request.voice() != null) tts.setVoice(request.voice());
       if (request.speed() != null) tts.setSpeed(request.speed());
@@ -1395,6 +1418,7 @@ public class LlmProviderConfigService {
   private void writeTtsConfigToYaml(VoiceInterviewProperties.OpenAiTtsConfig tts) {
     mutateYamlText(ErrorCode.VOICE_CONFIG_WRITE_FAILED, "写入 TTS 配置失败", editor -> {
       LinkedHashMap<String, Object> values = new LinkedHashMap<>();
+      values.put("protocol", tts.getProtocol());
       values.put("base-url", tts.getBaseUrl());
       values.put("model", tts.getModel());
       values.put("api-key", "${PROVIDER_OPENAI_AUDIO_API_KEY}");

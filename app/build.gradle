@@ -57,6 +57,9 @@ dependencies {
     // Pinyin4j - 汉字转拼音
     implementation libs.pinyin4j
 
+    // JLayer - 纯 Java MP3 解码；Edge 在线 TTS 上游只提供 MP3/WebM，需转成播放器要求的 PCM
+    implementation libs.jlayer
+
     // SpringDoc OpenAPI - Swagger接口文档
     implementation libs.springdoc
 
@@ -91,6 +94,7 @@ dependencies {
     testImplementation platform('org.testcontainers:testcontainers-bom:2.0.5')
     testImplementation 'org.testcontainers:testcontainers'
     testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
+    testImplementation libs.okhttp.mockwebserver
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

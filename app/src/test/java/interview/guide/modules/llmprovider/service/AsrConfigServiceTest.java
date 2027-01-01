@@ -9,7 +9,7 @@ import interview.guide.modules.llmprovider.dto.TtsConfigRequest;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
 import interview.guide.modules.voiceinterview.model.AsrProtocol;
 import interview.guide.modules.voiceinterview.service.AsrProtocolRouter;
-import interview.guide.modules.voiceinterview.service.OpenAiTtsService;
+import interview.guide.modules.voiceinterview.service.TtsProtocolRouter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -43,7 +43,7 @@ class AsrConfigServiceTest {
   @Mock
   private AsrProtocolRouter asrService;
   @Mock
-  private OpenAiTtsService ttsService;
+  private TtsProtocolRouter ttsService;
 
   private VoiceInterviewProperties voiceProperties;
   private LlmProviderConfigService service;
@@ -176,7 +176,7 @@ class AsrConfigServiceTest {
       voiceProperties.getAsr().setProtocol(AsrProtocol.HTTP_TRANSCRIPTION);
       voiceProperties.getAsr().setApiKey(HTTP_KEY);
 
-      service.updateTtsConfig(new TtsConfigRequest(null, "sk-tts-new", null, null));
+      service.updateTtsConfig(new TtsConfigRequest(null, null, "sk-tts-new", null, null));
 
       assertThat(voiceProperties.getAsr().getApiKey()).isEqualTo(HTTP_KEY);
       assertThat(voiceProperties.getTts().getApiKey()).isEqualTo("sk-tts-new");

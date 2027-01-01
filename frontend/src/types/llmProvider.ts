@@ -81,7 +81,11 @@ export interface AsrConfig {
   vadMaxSegmentMs: number;
 }
 
+/** TTS 接入协议：OPENAI=OpenAI /audio/speech 兼容 HTTP 端点；EDGE_TTS=微软 Edge 在线语音合成（免 API Key） */
+export type TtsProtocol = 'OPENAI' | 'EDGE_TTS';
+
 export interface TtsConfig {
+  protocol: TtsProtocol;
   provider: string;
   model: string;
   maskedApiKey: string;
@@ -89,6 +93,16 @@ export interface TtsConfig {
   format: string;
   sampleRate: number;
   speed: number;
+}
+
+/** Edge 在线 TTS 的音色，shortName 形如 zh-CN-XiaoxiaoNeural */
+export interface EdgeVoice {
+  shortName: string;
+  friendlyName: string;
+  gender: string;
+  locale: string;
+  status: string;
+  personalityTags: string[];
 }
 
 export interface AsrConfigRequest {
@@ -109,6 +123,7 @@ export interface AsrConfigRequest {
 }
 
 export interface TtsConfigRequest {
+  protocol?: TtsProtocol;
   model?: string;
   apiKey?: string;
   voice?: string;

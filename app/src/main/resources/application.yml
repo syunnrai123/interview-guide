@@ -344,12 +344,15 @@ app:
       # 单段最长时长（毫秒），超过强制截段
       vad-max-segment-ms: ${APP_VOICE_ASR_VAD_MAX_SEGMENT_MS:20000}
 
-    # OpenAI /v1/audio/speech 兼容端点 TTS（PCM 输出固定 24 kHz 16 位小端单声道）
+    # 半双工语音面试 TTS。protocol 决定接入方式：
+    # OPENAI=OpenAI /audio/speech 兼容 HTTP 端点（需要 api-key，PCM 输出固定 24 kHz 16 位小端单声道）；
+    # EDGE_TTS=微软 Edge 在线语音合成（与 rany2/edge-tts 同一上游，免 API Key），voice 填音色短名如 zh-CN-XiaoxiaoNeural
     tts:
+      protocol: ${APP_VOICE_TTS_PROTOCOL:OPENAI}
       base-url: ${PROVIDER_OPENAI_AUDIO_BASE_URL:https://api.openai.com}
       model: gpt-4o-mini-tts
       api-key: ${PROVIDER_OPENAI_AUDIO_API_KEY:}
-      voice: alloy
+      voice: ${APP_VOICE_TTS_VOICE:alloy}
       speed: 1.0
 
     # OpenAI Realtime 兼容协议全双工语音（后端签发临时凭证，浏览器 WebRTC 直连上游）

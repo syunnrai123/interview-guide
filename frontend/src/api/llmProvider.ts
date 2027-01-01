@@ -10,6 +10,7 @@ import type {
   TtsConfig,
   AsrConfigRequest,
   TtsConfigRequest,
+  EdgeVoice,
   RealtimeConfig,
   RealtimeConfigRequest,
 } from '../types/llmProvider';
@@ -63,6 +64,12 @@ export const llmProviderApi = {
 
   testAsr: () =>
     request.post<ProviderTestResult>('/api/llm-provider/voice/asr/test'),
+
+  testTts: () =>
+    request.post<ProviderTestResult>('/api/llm-provider/voice/tts/test'),
+
+  listEdgeVoices: () =>
+    request.get<EdgeVoice[]>('/api/llm-provider/voice/tts/edge-voices'),
 
   // Voice Realtime (Full Duplex) Config
   getRealtimeConfig: () =>
