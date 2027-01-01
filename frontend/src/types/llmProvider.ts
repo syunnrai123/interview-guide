@@ -61,7 +61,11 @@ export interface DefaultProvider {
   embeddingRebuildFailed?: boolean;
 }
 
+/** ASR 接入协议：REALTIME_WS=OpenAI Realtime WebSocket；HTTP_TRANSCRIPTION=/audio/transcriptions 兼容 HTTP 端点 */
+export type AsrProtocol = 'REALTIME_WS' | 'HTTP_TRANSCRIPTION';
+
 export interface AsrConfig {
+  protocol: AsrProtocol;
   url: string;
   model: string;
   maskedApiKey: string;
@@ -72,6 +76,9 @@ export interface AsrConfig {
   turnDetectionType: string;
   turnDetectionThreshold: number;
   turnDetectionSilenceDurationMs: number;
+  vadEnergyThreshold: number;
+  vadMinSpeechMs: number;
+  vadMaxSegmentMs: number;
 }
 
 export interface TtsConfig {
@@ -85,6 +92,7 @@ export interface TtsConfig {
 }
 
 export interface AsrConfigRequest {
+  protocol?: AsrProtocol;
   url?: string;
   model?: string;
   apiKey?: string;
@@ -95,6 +103,9 @@ export interface AsrConfigRequest {
   turnDetectionType?: string;
   turnDetectionThreshold?: number;
   turnDetectionSilenceDurationMs?: number;
+  vadEnergyThreshold?: number;
+  vadMinSpeechMs?: number;
+  vadMaxSegmentMs?: number;
 }
 
 export interface TtsConfigRequest {

@@ -5,8 +5,8 @@ import io.micrometer.core.instrument.MeterRegistry;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
 import interview.guide.modules.voiceinterview.context.VoiceContextCompressor;
 import interview.guide.modules.voiceinterview.service.DashscopeLlmService;
+import interview.guide.modules.voiceinterview.service.InterviewSpeechRecognizer;
 import interview.guide.modules.voiceinterview.service.InterviewSpeechSynthesizer;
-import interview.guide.modules.voiceinterview.service.RealtimeAsrService;
 import interview.guide.modules.voiceinterview.service.VoiceInterviewService;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -53,7 +53,7 @@ class VoiceInterviewWebSocketHandlerTest {
   @Mock
   private ObjectMapper objectMapper;
   @Mock
-  private RealtimeAsrService sttService;
+  private InterviewSpeechRecognizer sttService;
   @Mock
   private InterviewSpeechSynthesizer ttsService;
   @Mock
@@ -152,7 +152,7 @@ class VoiceInterviewWebSocketHandlerTest {
     prepareSttState("49", session, false);
     doAnswer(call -> {
       Consumer<Throwable> error = call.getArgument(4);
-      error.accept(new RealtimeAsrService.MissingApiKeyException());
+      error.accept(new InterviewSpeechRecognizer.MissingApiKeyException());
       return null;
     }).when(sttService).startTranscription(anyString(), any(), any(), any(), any());
 

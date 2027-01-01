@@ -13,7 +13,7 @@ import interview.guide.modules.voiceinterview.model.VoiceInterviewMode;
 import interview.guide.modules.voiceinterview.model.VoiceInterviewSessionEntity;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
 import interview.guide.modules.voiceinterview.context.VoiceContextCompressor;
-import interview.guide.modules.voiceinterview.service.RealtimeAsrService;
+import interview.guide.modules.voiceinterview.service.InterviewSpeechRecognizer;
 import interview.guide.modules.voiceinterview.service.InterviewSpeechSynthesizer;
 import interview.guide.modules.voiceinterview.service.DashscopeLlmService;
 import interview.guide.modules.voiceinterview.service.VoiceInterviewService;
@@ -64,7 +64,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler implements DisposableBean {
 
     private final ObjectMapper objectMapper;
-    private final RealtimeAsrService sttService;
+    private final InterviewSpeechRecognizer sttService;
     private final InterviewSpeechSynthesizer ttsService;
     private final DashscopeLlmService llmService;
     private final VoiceInterviewService interviewService;
@@ -487,7 +487,7 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
         if (sessions.get(sessionId) != session) return;
         SessionState state = sessionStates.get(sessionId);
         if (state == null) return;
-        if (error instanceof RealtimeAsrService.MissingApiKeyException) {
+        if (error instanceof InterviewSpeechRecognizer.MissingApiKeyException) {
             if (state.asrConfigurationFailed.compareAndSet(false, true)) {
                 sendError(session, error.getMessage());
             }
