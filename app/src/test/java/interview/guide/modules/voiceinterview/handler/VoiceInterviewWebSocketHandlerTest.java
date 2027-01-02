@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
 import interview.guide.modules.voiceinterview.config.VoiceInterviewProperties;
 import interview.guide.modules.voiceinterview.context.VoiceContextCompressor;
+import interview.guide.modules.voiceinterview.model.VoiceInterviewSessionEntity;
 import interview.guide.modules.voiceinterview.service.DashscopeLlmService;
 import interview.guide.modules.voiceinterview.service.InterviewSpeechRecognizer;
 import interview.guide.modules.voiceinterview.service.InterviewSpeechSynthesizer;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.socket.TextMessage;
@@ -30,6 +32,7 @@ import org.springframework.web.socket.WebSocketSession;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -40,10 +43,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -238,6 +244,117 @@ class VoiceInterviewWebSocketHandlerTest {
     Field field = VoiceInterviewWebSocketHandler.class.getDeclaredField(fieldName);
     field.setAccessible(true);
     return (Map<String, Object>) field.get(handler);
+  }
+
+  @Nested
+  @DisplayName("开场白与分块发射器")
+  class OpeningAudio {
+
+    private static final String OPENING = "你好，我是本场面试官。第一个问题：请介绍项目。";
+    private static final String FIRST = "你好，我是本场面试官。";
+    private static final String SECOND = "第一个问题：请介绍项目。";
+
+    private WebSocketSession prepareSession(VoiceInterviewProperties properties) throws Exception {
+      WebSocketSession session = mock(WebSocketSession.class);
+      when(session.isOpen()).thenReturn(true);
+      VoiceInterviewSessionEntity entity = new VoiceInterviewSessionEntity();
+      when(interviewService.getSession(7L)).thenReturn(entity);
+      when(voiceHistoryLoader.loadHistory("7", entity.getLlmProvider())).thenReturn(List.of());
+      properties.getOpening().setSkillQuestions(Map.of());
+      properties.getOpening().setAlgorithmQuestion("");
+      properties.getOpening().setBackendQuestion(OPENING);
+      handler = newHandler(properties, new ObjectMapper());
+      fieldMap("sessions").put("7", session);
+      return session;
+    }
+
+    private static Answer<Boolean> emittingAfter(long delayMillis, byte[] pcm, boolean complete) {
+      return invocation -> {
+        Thread.sleep(delayMillis);
+        Consumer<byte[]> onAudio = invocation.getArgument(1);
+        onAudio.accept(pcm);
+        return complete;
+      };
+    }
+
+    private void invokeOpening(WebSocketSession session) {
+      ReflectionTestUtils.invokeMethod(handler, "triggerOpeningQuestionIfNeeded", "7", session);
+    }
+
+    @Test
+    @DisplayName("开场白按句切分，音频片段严格按句序下发，最后一片标记 isLast 并以 audio_complete 收尾")
+    void streamsOpeningAudioInSentenceOrder() throws Exception {
+      VoiceInterviewProperties properties = new VoiceInterviewProperties();
+      WebSocketSession session = prepareSession(properties);
+      // 第二句先合成完成，验证下发仍按句序
+      when(ttsService.synthesizeStream(eq(FIRST), any())).thenAnswer(emittingAfter(150, new byte[16], true));
+      when(ttsService.synthesizeStream(eq(SECOND), any())).thenAnswer(emittingAfter(0, new byte[16], true));
+
+      invokeOpening(session);
+
+      List<TextMessage> messages = sentMessages(session, 4);
+      assertThat(messages.get(0).getPayload()).contains("\"type\":\"text\"").contains("\"final\":true");
+      assertThat(messages.get(1).getPayload()).contains("\"type\":\"audio_chunk\"").contains("\"index\":0");
+      assertThat(messages.get(2).getPayload())
+          .contains("\"type\":\"audio_chunk\"").contains("\"index\":1").contains("\"isLast\":true");
+      assertThat(messages.get(3).getPayload()).contains("\"action\":\"audio_complete\"");
+
+      Map<String, Object> cache = fieldMap("openingAudioCache");
+      assertThat(cache).containsOnlyKeys(FIRST, SECOND);
+    }
+
+    @Test
+    @DisplayName("合成过的开场白句子进入缓存，再次开场不再调用云端 TTS")
+    void cachesOpeningSentences() throws Exception {
+      VoiceInterviewProperties properties = new VoiceInterviewProperties();
+      WebSocketSession session = prepareSession(properties);
+      when(ttsService.synthesizeStream(anyString(), any()))
+          .thenAnswer(emittingAfter(0, new byte[16], true));
+
+      invokeOpening(session);
+      sentMessages(session, 4);
+      invokeOpening(session);
+
+      sentMessages(session, 8);
+      verify(ttsService, times(1)).synthesizeStream(eq(FIRST), any());
+      verify(ttsService, times(1)).synthesizeStream(eq(SECOND), any());
+    }
+
+    @Test
+    @DisplayName("某句合成失败时跳过该句，其余句子照常下发，结束仍以 audio_complete 为准")
+    void skipsFailedOpeningSentence() throws Exception {
+      VoiceInterviewProperties properties = new VoiceInterviewProperties();
+      WebSocketSession session = prepareSession(properties);
+      when(ttsService.synthesizeStream(eq(FIRST), any())).thenAnswer(emittingAfter(0, new byte[16], true));
+      when(ttsService.synthesizeStream(eq(SECOND), any())).thenReturn(false);
+
+      invokeOpening(session);
+
+      List<TextMessage> messages = sentMessages(session, 3);
+      assertThat(messages.get(1).getPayload()).contains("\"index\":0").contains("\"isLast\":false");
+      assertThat(messages.get(2).getPayload()).contains("\"action\":\"audio_complete\"");
+    }
+
+    @Test
+    @DisplayName("分块未开启时开场白整段合成后以单条 audio 消息下发")
+    void sendsOpeningAsSingleFrameWhenChunkingDisabled() throws Exception {
+      VoiceInterviewProperties properties = new VoiceInterviewProperties();
+      properties.setChunkedAudioEnabled(false);
+      WebSocketSession session = prepareSession(properties);
+      when(ttsService.synthesize(OPENING)).thenReturn(new byte[16]);
+
+      invokeOpening(session);
+
+      List<TextMessage> messages = sentMessages(session, 2);
+      assertThat(messages.get(1).getPayload()).contains("\"type\":\"audio\"").contains(OPENING);
+      verify(ttsService, never()).synthesizeStream(anyString(), any());
+    }
+
+    private List<TextMessage> sentMessages(WebSocketSession session, int expectedCount) throws Exception {
+      ArgumentCaptor<TextMessage> captor = ArgumentCaptor.forClass(TextMessage.class);
+      verify(session, timeout(5000).times(expectedCount)).sendMessage(captor.capture());
+      return captor.getAllValues();
+    }
   }
   @Nested
   @DisplayName("STT 日志隐私")

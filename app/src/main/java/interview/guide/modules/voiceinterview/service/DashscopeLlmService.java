@@ -24,6 +24,10 @@ import java.util.function.Consumer;
 public class DashscopeLlmService {
 
     private static final String TERMINAL_PUNCTUATION = "。！？；!?;.";
+    /** 首句尚未切出时，句内停顿标点也作为切点，让第一段语音更早开始合成 */
+    private static final String FIRST_SENTENCE_PAUSE_PUNCTUATION = "，、：:,";
+    /** 首句在停顿处切分要求的最少字数，避免产出只有一两个字的语音片段 */
+    private static final int FIRST_SENTENCE_PAUSE_MIN_CHARS = 8;
 
     private final LlmProviderRegistry llmProviderRegistry;
     private final VoiceInterviewPromptService promptService;
@@ -97,16 +101,23 @@ public class DashscopeLlmService {
                     }
                     raw.append(token);
 
-                    // 检测句子边界，回调 onSentence
-                    if (onSentence != null && hasTerminalSince(token)) {
-                        String normalized = normalizeRealtimeText(raw.toString());
-                        int currentEnd = normalized.length();
-                        if (currentEnd > lastSentenceEnd.get()) {
-                            String sentence = normalized.substring(lastSentenceEnd.get()).trim();
-                            if (!sentence.isEmpty()) {
-                                onSentence.accept(sentence);
+                    // 检测句子边界，回调 onSentence；首句额外在句内停顿处切分，让第一段语音更早开始合成
+                    if (onSentence != null) {
+                        boolean firstSentence = lastSentenceEnd.get() == 0;
+                        boolean terminal = hasPunctuationSince(token, TERMINAL_PUNCTUATION);
+                        boolean pause = firstSentence && hasPunctuationSince(token, FIRST_SENTENCE_PAUSE_PUNCTUATION);
+                        if (terminal || pause) {
+                            String normalized = normalizeRealtimeText(raw.toString());
+                            int currentEnd = normalized.length();
+                            // 过短的停顿片段不切，等下一个停顿或句末
+                            boolean longEnough = terminal || currentEnd >= FIRST_SENTENCE_PAUSE_MIN_CHARS;
+                            if (currentEnd > lastSentenceEnd.get() && longEnough) {
+                                String sentence = normalized.substring(lastSentenceEnd.get()).trim();
+                                if (!sentence.isEmpty()) {
+                                    onSentence.accept(sentence);
+                                }
+                                lastSentenceEnd.set(currentEnd);
                             }
-                            lastSentenceEnd.set(currentEnd);
                         }
                     }
 
@@ -238,9 +249,9 @@ public class DashscopeLlmService {
             .trim();
     }
 
-    private boolean hasTerminalSince(String token) {
+    private boolean hasPunctuationSince(String token, String punctuation) {
         for (int i = 0; i < token.length(); i++) {
-            if (TERMINAL_PUNCTUATION.indexOf(token.charAt(i)) >= 0) {
+            if (punctuation.indexOf(token.charAt(i)) >= 0) {
                 return true;
             }
         }

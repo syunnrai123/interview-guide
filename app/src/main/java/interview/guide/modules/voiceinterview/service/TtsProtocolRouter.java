@@ -8,6 +8,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * 按 {@code app.voice-interview.tts.protocol} 把 TTS 调用路由到对应协议实现的门面。
@@ -49,10 +50,9 @@ public class TtsProtocolRouter implements InterviewSpeechSynthesizer {
   }
 
   @Override
-  public byte[] synthesize(String text) {
-    byte[] audio = protocol() == TtsProtocol.EDGE_TTS ? edgeTtsService.synthesize(text)
-        : openAiTtsService.synthesize(text);
-    return audio == null ? new byte[0] : audio;
+  public boolean synthesizeStream(String text, Consumer<byte[]> onAudio) {
+    return protocol() == TtsProtocol.EDGE_TTS ? edgeTtsService.synthesizeStream(text, onAudio)
+        : openAiTtsService.synthesizeStream(text, onAudio);
   }
 
   @Override

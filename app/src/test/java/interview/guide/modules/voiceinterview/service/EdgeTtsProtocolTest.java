@@ -7,12 +7,20 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -319,6 +327,121 @@ class EdgeTtsProtocolTest {
       assertThatThrownBy(() -> EdgeTtsProtocol.decodeMp3ToPcm16("not an mp3".getBytes(StandardCharsets.US_ASCII)))
           .isInstanceOf(DecoderException.class)
           .hasMessageContaining("解码失败");
+    }
+  }
+
+  @Nested
+  @DisplayName("流式 MP3 解码")
+  class StreamingDecoding {
+
+    private static Thread startDecoder(EdgeTtsProtocol.ChunkInputStream stream, Consumer<byte[]> onPcm) {
+      return Thread.ofVirtual().start(() -> {
+        try {
+          EdgeTtsProtocol.decodeMp3StreamToPcm16(stream, onPcm);
+        } catch (DecoderException e) {
+          throw new IllegalStateException(e);
+        }
+      });
+    }
+
+    private static byte[] join(List<byte[]> pieces) {
+      ByteArrayOutputStream pcm = new ByteArrayOutputStream();
+      pieces.forEach(pcm::writeBytes);
+      return pcm.toByteArray();
+    }
+
+    @Test
+    @DisplayName("分片切在任意字节位置时，逐段投喂解码出的 PCM 与整段解码完全一致")
+    void decodesFedPiecesExactlyLikeWholeBuffer() throws Exception {
+      byte[] mp3 = sampleMp3();
+      List<byte[]> pieces = new CopyOnWriteArrayList<>();
+      EdgeTtsProtocol.ChunkInputStream stream = new EdgeTtsProtocol.ChunkInputStream();
+      Thread decoder = startDecoder(stream, pieces::add);
+
+      // 以 1~7 字节循环的步长投喂，必然切在帧头与帧中间
+      int offset = 0;
+      int step = 1;
+      while (offset < mp3.length) {
+        int length = Math.min(step, mp3.length - offset);
+        stream.feed(Arrays.copyOfRange(mp3, offset, offset + length));
+        offset += length;
+        step = step % 7 + 1;
+      }
+      stream.endOfInput();
+      decoder.join(10_000);
+
+      assertThat(decoder.isAlive()).isFalse();
+      assertThat(pieces).hasSizeGreaterThan(1);
+      assertThat(join(pieces)).containsExactly(EdgeTtsProtocol.decodeMp3ToPcm16(mp3));
+    }
+
+    @Test
+    @DisplayName("每解出一帧就回调一帧，不必等后续数据到达")
+    void emitsFramesAsTheyArrive() throws Exception {
+      byte[] mp3 = sampleMp3();
+      CountDownLatch firstPiece = new CountDownLatch(1);
+      List<byte[]> pieces = new CopyOnWriteArrayList<>();
+      EdgeTtsProtocol.ChunkInputStream stream = new EdgeTtsProtocol.ChunkInputStream();
+      Thread decoder = startDecoder(stream, piece -> {
+        pieces.add(piece);
+        firstPiece.countDown();
+      });
+
+      stream.feed(Arrays.copyOfRange(mp3, 0, 4000));
+
+      assertThat(firstPiece.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(join(pieces).length).as("已解出的 PCM 恰为整数帧").isPositive();
+      stream.feed(Arrays.copyOfRange(mp3, 4000, mp3.length));
+      stream.endOfInput();
+      decoder.join(10_000);
+      assertThat(decoder.isAlive()).isFalse();
+      assertThat(join(pieces)).containsExactly(EdgeTtsProtocol.decodeMp3ToPcm16(mp3));
+    }
+
+    private static CompletableFuture<Integer> readAsync(EdgeTtsProtocol.ChunkInputStream stream, byte[] buffer) {
+      return CompletableFuture.supplyAsync(() -> {
+        try {
+          return stream.read(buffer);
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
+        }
+      });
+    }
+
+    @Test
+    @DisplayName("字节流没有数据时阻塞读取，投递后读到数据，结束后读到结尾")
+    void chunkInputStreamBlocksUntilFed() throws Exception {
+      EdgeTtsProtocol.ChunkInputStream stream = new EdgeTtsProtocol.ChunkInputStream();
+      byte[] buffer = new byte[8];
+
+      CompletableFuture<Integer> read = readAsync(stream, buffer);
+      Thread.sleep(200);
+      assertThat(read.isDone()).as("没有数据时 read 应阻塞").isFalse();
+
+      stream.feed(new byte[]{1, 2, 3});
+      assertThat(read.get(5, TimeUnit.SECONDS)).isEqualTo(3);
+      assertThat(buffer).startsWith(1, 2, 3);
+
+      stream.endOfInput();
+      assertThat(stream.read(buffer)).isEqualTo(-1);
+    }
+
+    @Test
+    @DisplayName("上游中断时唤醒阻塞的读取并抛出给定异常，之后的读取持续失败而不是伪装成结尾")
+    void chunkInputStreamFailsOnAbort() throws Exception {
+      EdgeTtsProtocol.ChunkInputStream stream = new EdgeTtsProtocol.ChunkInputStream();
+      byte[] buffer = new byte[8];
+
+      CompletableFuture<Integer> read = readAsync(stream, buffer);
+      Thread.sleep(200);
+      assertThat(read.isDone()).isFalse();
+
+      stream.fail(new IOException("上游中断"));
+
+      assertThatThrownBy(() -> read.get(5, TimeUnit.SECONDS))
+          .hasRootCauseInstanceOf(IOException.class)
+          .hasMessageContaining("上游中断");
+      assertThatThrownBy(() -> stream.read(buffer)).isInstanceOf(IOException.class);
     }
   }
 }

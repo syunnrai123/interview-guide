@@ -10,11 +10,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.stubbing.Answer;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -38,17 +42,17 @@ class TtsProtocolRouterTest {
   }
 
   @Test
-  @DisplayName("默认协议为 OPENAI，合成与连接测试路由到 OpenAI 实现")
+  @DisplayName("默认协议为 OPENAI，流式合成与连接测试路由到 OpenAI 实现")
   void defaultsToOpenAi() {
-    when(openAiTtsService.synthesize("你好")).thenReturn(new byte[]{1});
+    when(openAiTtsService.synthesizeStream(eq("你好"), any())).thenAnswer(emitting(new byte[]{1}, true));
     when(openAiTtsService.testConnection()).thenReturn(successResult());
 
     assertThat(router.protocol()).isEqualTo(TtsProtocol.OPENAI);
-    assertThat(router.synthesize("你好")).containsExactly(1);
+    assertThat(router.synthesizeStream("你好", piece -> { })).isTrue();
     assertThat(router.testConnection().success()).isTrue();
 
     verify(openAiTtsService).testConnection();
-    verify(edgeTtsService, never()).synthesize(anyString());
+    verify(edgeTtsService, never()).synthesizeStream(anyString(), any());
     verify(edgeTtsService, never()).testConnection();
   }
 
@@ -56,23 +60,26 @@ class TtsProtocolRouterTest {
   @DisplayName("协议为 EDGE_TTS 时调用路由到 Edge 实现")
   void routesToEdgeTts() {
     properties.getTts().setProtocol(TtsProtocol.EDGE_TTS);
-    when(edgeTtsService.synthesize("你好")).thenReturn(new byte[]{2});
+    when(edgeTtsService.synthesizeStream(eq("你好"), any())).thenAnswer(emitting(new byte[]{2}, true));
     when(edgeTtsService.testConnection()).thenReturn(successResult());
 
     assertThat(router.protocol()).isEqualTo(TtsProtocol.EDGE_TTS);
-    assertThat(router.synthesize("你好")).containsExactly(2);
+    assertThat(router.synthesizeStream("你好", piece -> { })).isTrue();
     assertThat(router.testConnection().success()).isTrue();
 
-    verify(edgeTtsService).synthesize("你好");
-    verify(openAiTtsService, never()).synthesize(anyString());
+    verify(edgeTtsService).synthesizeStream(eq("你好"), any());
+    verify(openAiTtsService, never()).synthesizeStream(anyString(), any());
     verify(openAiTtsService, never()).testConnection();
   }
 
   @Test
-  @DisplayName("实现返回 null 时归一为空数组，避免上层 WAV 封装出错")
-  void normalizesNullAudio() {
-    when(openAiTtsService.synthesize("你好")).thenReturn(null);
+  @DisplayName("整段合成按序拼接流式片段；流式失败时即使已有片段也返回空数组")
+  void collectsPiecesOrEmptyOnFailure() {
+    when(openAiTtsService.synthesizeStream(eq("你好"), any()))
+        .thenAnswer(emitting(new byte[]{1, 2}, true))
+        .thenAnswer(emitting(new byte[]{3}, false));
 
+    assertThat(router.synthesize("你好")).containsExactly(1, 2);
     assertThat(router.synthesize("你好")).isEmpty();
   }
 
@@ -105,5 +112,14 @@ class TtsProtocolRouterTest {
 
   private static ProviderTestResult successResult() {
     return ProviderTestResult.builder().success(true).message("ok").build();
+  }
+
+  /** 模拟实现：按序回调片段并返回给定结果 */
+  private static Answer<Boolean> emitting(byte[] piece, boolean result) {
+    return invocation -> {
+      Consumer<byte[]> onAudio = invocation.getArgument(1);
+      onAudio.accept(piece);
+      return result;
+    };
   }
 }

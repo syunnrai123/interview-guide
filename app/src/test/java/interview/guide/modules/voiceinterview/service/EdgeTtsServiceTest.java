@@ -17,6 +17,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -26,8 +27,11 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -176,6 +180,56 @@ class EdgeTtsServiceTest {
     void skipsBlankText() {
       assertThat(service.synthesize("  ")).isEmpty();
       assertThat(server.getRequestCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("音频帧一到就回调解码出的 PCM，不等 turn.end")
+    void streamsPcmBeforeTurnEnds() throws Exception {
+      byte[] mp3 = sampleMp3();
+      CountDownLatch firstHalfSent = new CountDownLatch(1);
+      CountDownLatch releaseTurnEnd = new CountDownLatch(1);
+      server.enqueue(new MockResponse().withWebSocketUpgrade(new ServerScript() {
+        @Override
+        public void onMessage(WebSocket webSocket, String text) {
+          if (!text.contains("Path:ssml")) {
+            return;
+          }
+          webSocket.send(textFrame("turn.start"));
+          webSocket.send(ByteString.of(binaryFrame("Path:audio\r\nContent-Type:audio/mpeg\r\n",
+              Arrays.copyOfRange(mp3, 0, mp3.length / 2))));
+          firstHalfSent.countDown();
+          try {
+            releaseTurnEnd.await(5, TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          webSocket.send(ByteString.of(binaryFrame("Path:audio\r\nContent-Type:audio/mpeg\r\n",
+              Arrays.copyOfRange(mp3, mp3.length / 2, mp3.length))));
+          webSocket.send(textFrame("turn.end"));
+        }
+      }));
+      List<byte[]> pieces = new CopyOnWriteArrayList<>();
+      AtomicBoolean complete = new AtomicBoolean();
+      Thread call = Thread.ofVirtual().start(() -> complete.set(service.synthesizeStream("你好", pieces::add)));
+
+      assertThat(firstHalfSent.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(waitForPieces(pieces)).as("turn.end 之前就应有 PCM 回调").isTrue();
+      assertThat(call.isAlive()).as("turn.end 之前合成不应结束").isTrue();
+
+      releaseTurnEnd.countDown();
+      call.join(10_000);
+      assertThat(complete).isTrue();
+      ByteArrayOutputStream pcm = new ByteArrayOutputStream();
+      pieces.forEach(pcm::writeBytes);
+      assertThat(pcm.toByteArray()).containsExactly(EdgeTtsProtocol.decodeMp3ToPcm16(mp3));
+    }
+
+    private boolean waitForPieces(List<byte[]> pieces) throws InterruptedException {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (pieces.isEmpty() && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+      return !pieces.isEmpty();
     }
 
     @Test
