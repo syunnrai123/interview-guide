@@ -13,6 +13,7 @@ import interview.guide.modules.voiceinterview.model.VoiceInterviewSessionEntity;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -22,7 +23,9 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import reactor.core.publisher.Flux;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -32,7 +35,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
-@DisplayName("DashscopeLlmService 日志隐私测试")
+@DisplayName("DashscopeLlmService 分句与日志隐私")
 class DashscopeLlmServiceTest {
 
   @Mock
@@ -111,5 +114,52 @@ class DashscopeLlmServiceTest {
     ILoggingEvent replyEvent = findEvent(Level.INFO, "replyLength");
     assertThat(replyEvent).isNotNull();
     assertThat(replyEvent.getFormattedMessage()).contains("replyLength=" + replyMarker.length());
+  }
+
+  @Nested
+  @DisplayName("流式分句")
+  class SentenceSplitting {
+
+    private final ChatClient chatClient = mock(ChatClient.class);
+    private final VoiceInterviewSessionEntity session = new VoiceInterviewSessionEntity();
+    private final List<String> sentences = new ArrayList<>();
+
+    private void givenStream(String... tokens) {
+      ChatClient.ChatClientRequestSpec requestSpec = mock(ChatClient.ChatClientRequestSpec.class);
+      ChatClient.StreamResponseSpec streamSpec = mock(ChatClient.StreamResponseSpec.class);
+      when(promptService.generateSystemPromptWithContext(anyString(), isNull())).thenReturn("系统提示");
+      when(llmProviderRegistry.getVoiceChatClient("dashscope")).thenReturn(chatClient);
+      when(chatClient.prompt()).thenReturn(requestSpec);
+      when(requestSpec.system(anyString())).thenReturn(requestSpec);
+      when(requestSpec.user(anyString())).thenReturn(requestSpec);
+      when(requestSpec.stream()).thenReturn(streamSpec);
+      when(streamSpec.content()).thenReturn(Flux.just(tokens));
+      service.chatStreamSentences("介绍一下", null, sentences::add, session, List.of());
+    }
+
+    @Test
+    @DisplayName("首句在句内停顿处提前切出，后续句子仍按句末标点切")
+    void splitsFirstSentenceAtPause() {
+      givenStream("好的，", "我们先从业务目标说起，", "然后讲核心模块。", "最后总结。");
+
+      assertThat(sentences)
+          .containsExactly("好的，我们先从业务目标说起，", "然后讲核心模块。", "最后总结。");
+    }
+
+    @Test
+    @DisplayName("过短的停顿片段不切，等句末标点一起切出")
+    void skipsTooShortPause() {
+      givenStream("嗯，", "好。", "接下来请你介绍项目。");
+
+      assertThat(sentences).containsExactly("嗯，好。", "接下来请你介绍项目。");
+    }
+
+    @Test
+    @DisplayName("句内停顿切分只作用于首句")
+    void pauseSplitAppliesOnlyToFirstSentence() {
+      givenStream("我们先从业务目标说起，", "再讲核心模块，", "最后总结。");
+
+      assertThat(sentences).containsExactly("我们先从业务目标说起，", "再讲核心模块，最后总结。");
+    }
   }
 }

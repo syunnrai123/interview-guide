@@ -32,8 +32,12 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Arrays;
+import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * WebSocket Handler for Voice Interview
@@ -87,6 +92,11 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
     private final Map<String, WebSocketSession> sessions = new ConcurrentHashMap<>();
     private final Map<String, SessionState> sessionStates = new ConcurrentHashMap<>();
     private final Map<String, byte[]> openingAudioCache = new ConcurrentHashMap<>();
+    /** 合成一句话：音频片段按序回调，返回是否完整成功 */
+    @FunctionalInterface
+    private interface SentenceSynthesizer {
+        boolean synthesize(String sentence, Consumer<byte[]> onAudio);
+    }
 
     // Activity tracking for pause timeout
     // 活动跟踪（用于暂停超时）
@@ -99,6 +109,14 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
     private static final long AI_SPEAK_COOLDOWN_MS = 800;
     private static final int MAX_ASR_READY_RETRY = 2;
     private static final long ASR_READY_CHECK_DELAY_SECONDS = 10;
+    /** 每句的首个音频帧累计到该字节数就下发（24 kHz 16 位单声道下约 170 ms），尽快出声 */
+    private static final int FIRST_AUDIO_CHUNK_MIN_BYTES = 8 * 1024;
+    /** 后续音频帧累计到该字节数再下发（约 340 ms），在帧数与延迟之间取平衡 */
+    private static final int AUDIO_CHUNK_MIN_BYTES = 16 * 1024;
+    /** 整句合成最长允许的总时长相对单句超时的倍数，流式输出时随句子长度增长；卡死由空闲超时兜底 */
+    private static final int TTS_TOTAL_TIMEOUT_FACTOR = 4;
+    /** 开场白按句切分的句末标点 */
+    private static final String SENTENCE_TERMINALS = "。！？；!?;.";
     private static final String DEFAULT_OPENING_QUESTION_ALGORITHM =
         "你好，我是本场面试官。第一个问题：请你口述一道算法题，不写代码，只讲\u300C问题建模、数据结构选型、步骤、复杂度、边界处理\u300D。";
     private static final String DEFAULT_OPENING_QUESTION_BACKEND =
@@ -136,20 +154,20 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
                 for (String template : allTemplates) {
                     preloadOpeningAudio(template);
                 }
-                log.info("Opening audio cache warmed: {} entries", openingAudioCache.size());
+                log.info("Opening audio cache warmed: {} sentences", openingAudioCache.size());
             } catch (Exception e) {
                 log.warn("Opening audio cache warmup skipped: {}", e.getMessage());
             }
         });
     }
 
+    /** 开场白按句预热，命中缓存的句子不必再等云端合成。 */
     private void preloadOpeningAudio(String text) {
-        if (text == null || text.isBlank()) {
-            return;
-        }
-        byte[] wavAudio = synthesizeToWav(text);
-        if (wavAudio.length > 0) {
-            openingAudioCache.put(text, wavAudio);
+        for (String sentence : splitSentences(text)) {
+            byte[] pcm = ttsService.synthesize(sentence);
+            if (pcm.length > 0) {
+                openingAudioCache.put(sentence, pcm);
+            }
         }
     }
 
@@ -300,10 +318,9 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
                 saveMessage(sessionId, null, aiReply);
                 sendTextMessage(session, aiReply, true);
 
-                // 语音随后下发
-                byte[] wavAudio = getOpeningWavAudio(aiReply);
-                if (wavAudio.length > 0 && session.isOpen()) {
-                    sendAudio(session, wavAudio, aiReply);
+                // 语音随后按句流式下发
+                if (session.isOpen()) {
+                    sendOpeningAudio(sessionId, session, aiReply);
                 }
 
                 log.info("Opening question sent for session {}", sessionId);
@@ -313,16 +330,64 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
         });
     }
 
-    private byte[] getOpeningWavAudio(String text) {
-        byte[] cached = openingAudioCache.get(text);
+    /** 开场白与常规轮次一样按句流式下发；分块未开启或没有产出音频时退回整段单帧。 */
+    private void sendOpeningAudio(String sessionId, WebSocketSession session, String text) {
+        List<String> sentences = splitSentences(text);
+        if (voiceInterviewProperties.isChunkedAudioEnabled() && !sentences.isEmpty()) {
+            OrderedTtsChunkEmitter emitter = newChunkEmitter(sessionId, session, this::synthesizeOpeningSentence);
+            for (String sentence : sentences) {
+                emitter.submit(sentence);
+            }
+            emitter.finish();
+            if (emitter.awaitCompletion() > 0) {
+                return;
+            }
+        }
+        byte[] wavAudio = synthesizeToWav(text);
+        if (wavAudio.length > 0 && session.isOpen()) {
+            sendAudio(session, wavAudio, text);
+        }
+    }
+
+    /** 命中缓存的句子直接下发；否则流式合成，边下发边留一份给下次开场使用。 */
+    private boolean synthesizeOpeningSentence(String sentence, Consumer<byte[]> onAudio) {
+        byte[] cached = openingAudioCache.get(sentence);
         if (cached != null && cached.length > 0) {
-            return cached;
+            onAudio.accept(cached);
+            return true;
         }
-        byte[] wav = synthesizeToWav(text);
-        if (wav.length > 0) {
-            openingAudioCache.put(text, wav);
+        ByteArrayOutputStream pcm = new ByteArrayOutputStream();
+        boolean complete = ttsService.synthesizeStream(sentence, piece -> {
+            pcm.writeBytes(piece);
+            onAudio.accept(piece);
+        });
+        if (complete && pcm.size() > 0) {
+            openingAudioCache.put(sentence, pcm.toByteArray());
         }
-        return wav;
+        return complete;
+    }
+
+    /** 按句末标点切分并保留标点；没有标点的整段作为一句。 */
+    private static List<String> splitSentences(String text) {
+        List<String> sentences = new ArrayList<>();
+        if (text == null || text.isBlank()) {
+            return sentences;
+        }
+        int start = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (SENTENCE_TERMINALS.indexOf(text.charAt(i)) >= 0) {
+                String sentence = text.substring(start, i + 1).trim();
+                if (!sentence.isEmpty()) {
+                    sentences.add(sentence);
+                }
+                start = i + 1;
+            }
+        }
+        String tail = text.substring(start).trim();
+        if (!tail.isEmpty()) {
+            sentences.add(tail);
+        }
+        return sentences;
     }
 
     private byte[] synthesizeToWav(String text) {
@@ -729,7 +794,7 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
                 boolean chunkedEnabled = voiceInterviewProperties.isChunkedAudioEnabled();
                 long ttsTimeoutSec = Math.max(5, voiceInterviewProperties.getTtsTimeoutSeconds());
                 OrderedTtsChunkEmitter chunkEmitter = chunkedEnabled
-                    ? new OrderedTtsChunkEmitter(sessionId, session, ttsSemaphore, ttsTimeoutSec)
+                    ? newChunkEmitter(sessionId, session, ttsService::synthesizeStream)
                     : null;
                 List<CompletableFuture<byte[]>> ttsFutures = new ArrayList<>();
 
@@ -1049,13 +1114,26 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
         )));
     }
 
+    private OrderedTtsChunkEmitter newChunkEmitter(
+        String sessionId, WebSocketSession session, SentenceSynthesizer synthesizer) {
+        Semaphore ttsSemaphore = new Semaphore(
+            Math.max(1, voiceInterviewProperties.getMaxConcurrentTtsPerSession()));
+        long ttsTimeoutSec = Math.max(5, voiceInterviewProperties.getTtsTimeoutSeconds());
+        return new OrderedTtsChunkEmitter(sessionId, session, ttsSemaphore, ttsTimeoutSec, synthesizer);
+    }
+
+    /**
+     * 按句提交、严格按句序下发的流式 TTS 发射器：每句合成一产出音频片段就进入该句的队列，
+     * 发送线程在前一句发完之前不会动后一句的片段，同句内片段按到达顺序下发。
+     */
     private class OrderedTtsChunkEmitter {
 
         private final String sessionId;
         private final WebSocketSession session;
         private final Semaphore ttsSemaphore;
         private final long ttsTimeoutSec;
-        private final Map<Integer, CompletableFuture<byte[]>> futures = new ConcurrentHashMap<>();
+        private final SentenceSynthesizer synthesizer;
+        private final Map<Integer, SentenceAudio> sentences = new ConcurrentHashMap<>();
         private final AtomicInteger nextIndex = new AtomicInteger();
         private final AtomicInteger emittedChunks = new AtomicInteger();
         private final Object lock = new Object();
@@ -1063,31 +1141,43 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
         private volatile int totalChunks = -1;
 
         OrderedTtsChunkEmitter(
-                String sessionId,
-                WebSocketSession session,
-                Semaphore ttsSemaphore,
-                long ttsTimeoutSec) {
+            String sessionId,
+            WebSocketSession session,
+            Semaphore ttsSemaphore,
+            long ttsTimeoutSec,
+            SentenceSynthesizer synthesizer) {
             this.sessionId = sessionId;
             this.session = session;
             this.ttsSemaphore = ttsSemaphore;
             this.ttsTimeoutSec = ttsTimeoutSec;
+            this.synthesizer = synthesizer;
             this.completion = CompletableFuture.supplyAsync(this::drainChunks, voicePipelineExecutor);
         }
 
+        /** 拿到并发名额后才登记本句，发送线程看到的句子都已在合成中。 */
         void submit(String sentence) {
-            int index = nextIndex.getAndIncrement();
             ttsSemaphore.acquireUninterruptibly();
-            CompletableFuture<byte[]> future = CompletableFuture.supplyAsync(() -> {
-                try {
-                    return ttsService.synthesize(sentence);
-                } finally {
-                    ttsSemaphore.release();
-                }
-            }, voicePipelineExecutor);
-
-            futures.put(index, future);
+            int index = nextIndex.getAndIncrement();
+            SentenceAudio audio = new SentenceAudio();
+            sentences.put(index, audio);
+            CompletableFuture.runAsync(() -> synthesizeSentence(index, sentence, audio), voicePipelineExecutor);
             synchronized (lock) {
                 lock.notifyAll();
+            }
+        }
+
+        private void synthesizeSentence(int index, String sentence, SentenceAudio audio) {
+            try {
+                if (synthesizer.synthesize(sentence, audio::append)) {
+                    audio.succeed();
+                } else {
+                    audio.fail();
+                }
+            } catch (Throwable t) {
+                audio.fail();
+                log.warn("[Session: {}] TTS synthesis threw for sentence {}", sessionId, index, t);
+            } finally {
+                ttsSemaphore.release();
             }
         }
 
@@ -1099,18 +1189,16 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
         }
 
         int awaitCompletion() {
-            long timeoutSec = Math.max(ttsTimeoutSec + 2, (ttsTimeoutSec + 1) * Math.max(1, nextIndex.get()));
+            // 兜底上限：每句最长可能跑完整次请求超时，正常情况下远远用不到
+            long timeoutSec = Math.max(ttsTimeoutSec + 2,
+                (ttsTimeoutSec * TTS_TOTAL_TIMEOUT_FACTOR + 2) * Math.max(1, nextIndex.get()));
             try {
                 return completion.get(timeoutSec, TimeUnit.SECONDS);
             } catch (Exception e) {
                 log.warn("[Session: {}] Streaming TTS chunk emitter did not finish cleanly: {}",
                     sessionId, e.getMessage());
                 completion.cancel(true);
-                int emitted = emittedChunks.get();
-                if (emitted > 0) {
-                    sendAudioComplete(session);
-                }
-                return emitted;
+                return complete();
             }
         }
 
@@ -1118,49 +1206,146 @@ public class VoiceInterviewWebSocketHandler extends TextWebSocketHandler impleme
             int index = 0;
             try {
                 while (true) {
-                    CompletableFuture<byte[]> future = waitForFuture(index);
-                    if (future == null) {
-                        int emitted = emittedChunks.get();
-                        if (emitted > 0) {
-                            sendAudioComplete(session);
-                        }
-                        return emitted;
+                    SentenceAudio audio = waitForSentence(index);
+                    if (audio == null) {
+                        return complete();
                     }
-
-                    try {
-                        byte[] pcm = future.get(ttsTimeoutSec, TimeUnit.SECONDS);
-                        if (pcm != null && pcm.length > 0 && session.isOpen()) {
-                            sendAudioChunk(session, convertPcmToWav(pcm), index, false);
-                            emittedChunks.incrementAndGet();
-                        }
-                    } catch (Exception e) {
-                        future.cancel(true);
-                        log.warn("[Session: {}] Streaming TTS chunk {} failed", sessionId, index, e);
-                    } finally {
-                        futures.remove(index);
-                        index++;
-                    }
+                    drainSentence(index, audio);
+                    sentences.remove(index);
+                    index++;
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 log.warn("[Session: {}] Streaming TTS chunk emitter interrupted", sessionId);
-                int emitted = emittedChunks.get();
-                if (emitted > 0) {
-                    sendAudioComplete(session);
-                }
-                return emitted;
+                return complete();
             }
         }
 
-        private CompletableFuture<byte[]> waitForFuture(int index) throws InterruptedException {
+        /** 按序下发一句的全部片段；超过空闲超时仍无新片段就放弃本句，继续下一句。 */
+        private void drainSentence(int index, SentenceAudio audio) throws InterruptedException {
+            long inactivityNanos = TimeUnit.SECONDS.toNanos(ttsTimeoutSec + 2);
+            int sent = 0;
+            while (true) {
+                byte[] piece = audio.take(System.nanoTime() + inactivityNanos);
+                if (piece == null) {
+                    break;
+                }
+                boolean last = index == totalChunks - 1 && audio.isDrained();
+                if (session.isOpen()) {
+                    sendAudioChunk(session, convertPcmToWav(piece), index, last);
+                    emittedChunks.incrementAndGet();
+                    sent++;
+                }
+            }
+            if (!audio.isDone()) {
+                audio.fail();
+                log.warn("[Session: {}] Streaming TTS sentence {} stalled for over {}s, skipping",
+                    sessionId, index, ttsTimeoutSec + 2);
+            } else if (audio.isFailed()) {
+                log.warn("[Session: {}] Streaming TTS sentence {} failed after sending {} chunk(s)",
+                    sessionId, index, sent);
+            }
+        }
+
+        private int complete() {
+            int emitted = emittedChunks.get();
+            if (emitted > 0) {
+                sendAudioComplete(session);
+            }
+            return emitted;
+        }
+
+        private SentenceAudio waitForSentence(int index) throws InterruptedException {
             synchronized (lock) {
-                while (!futures.containsKey(index)) {
+                while (!sentences.containsKey(index)) {
                     if (totalChunks >= 0 && index >= totalChunks) {
                         return null;
                     }
                     lock.wait(100);
                 }
-                return futures.get(index);
+                return sentences.get(index);
+            }
+        }
+    }
+
+    /**
+     * 单句 TTS 的音频片段：合成线程追加上游 PCM，发送线程按序取走。
+     * 累计的 PCM 达到阈值才合并成一帧，避免上游碎片直接变成大量小帧。
+     */
+    private static final class SentenceAudio {
+
+        private final ByteArrayOutputStream buffered = new ByteArrayOutputStream();
+        private final Deque<byte[]> ready = new ArrayDeque<>();
+        private boolean done;
+        private boolean failed;
+
+        /** 追加一段上游 PCM；本句已结束（成功、失败或超时）后到达的片段直接丢弃。 */
+        synchronized void append(byte[] pcm) {
+            if (done) {
+                return;
+            }
+            buffered.writeBytes(pcm);
+            pack(false);
+            notifyAll();
+        }
+
+        synchronized void succeed() {
+            if (done) {
+                return;
+            }
+            pack(true);
+            done = true;
+            notifyAll();
+        }
+
+        synchronized void fail() {
+            if (done) {
+                return;
+            }
+            buffered.reset();
+            done = true;
+            failed = true;
+            notifyAll();
+        }
+
+        /** 取下一帧；没有就等到有帧、本句结束或超时。返回 null 表示本句已结束或超时。 */
+        synchronized byte[] take(long deadlineNanos) throws InterruptedException {
+            while (ready.isEmpty() && !done) {
+                long remaining = deadlineNanos - System.nanoTime();
+                if (remaining <= 0) {
+                    return null;
+                }
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            }
+            return ready.poll();
+        }
+
+        /** 本句已结束且片段都已取走。 */
+        synchronized boolean isDrained() {
+            return done && ready.isEmpty();
+        }
+
+        synchronized boolean isDone() {
+            return done;
+        }
+
+        synchronized boolean isFailed() {
+            return failed;
+        }
+
+        private void pack(boolean flush) {
+            int size = buffered.size();
+            // 16 位样本不能被拆开，非收尾时只取偶数长度
+            int length = flush ? size : size & ~1;
+            int minBytes = ready.isEmpty() ? FIRST_AUDIO_CHUNK_MIN_BYTES : AUDIO_CHUNK_MIN_BYTES;
+            if (length == 0 || (!flush && length < minBytes)) {
+                return;
+            }
+            byte[] pcm = buffered.toByteArray();
+            ready.addLast(Arrays.copyOf(pcm, length));
+            buffered.reset();
+            if (length < size) {
+                buffered.write(pcm, length, size - length);
             }
         }
     }

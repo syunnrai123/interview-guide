@@ -10,16 +10,21 @@ import okio.ByteString;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -363,11 +368,21 @@ final class EdgeTtsProtocol {
     return text.length() <= 120 ? text : text.substring(0, 120) + "...";
   }
 
-  /** 把上游返回的 24 kHz 单声道 MP3 解码为 16 位小端 PCM。 */
+  /** 把上游返回的 24 kHz 单声道 MP3 整段解码为 16 位小端 PCM。 */
   static byte[] decodeMp3ToPcm16(byte[] mp3) throws DecoderException {
-    Bitstream bitstream = new Bitstream(new ByteArrayInputStream(mp3));
-    Decoder decoder = new Decoder();
     ByteArrayOutputStream pcm = new ByteArrayOutputStream(mp3.length * 8);
+    decodeMp3StreamToPcm16(new ByteArrayInputStream(mp3), pcm::writeBytes);
+    return pcm.toByteArray();
+  }
+
+  /**
+   * 把持续到达的 24 kHz 单声道 MP3 流增量解码为 16 位小端 PCM：每解出一帧就回调一次，
+   * 输入流读到结尾即结束。解码器的帧间状态（重叠合成、比特池）在同一个实例内保持，
+   * 跨帧切在任何字节位置的 MP3 分片都能正确衔接。
+   */
+  static void decodeMp3StreamToPcm16(InputStream mp3, Consumer<byte[]> onPcm) throws DecoderException {
+    Bitstream bitstream = new Bitstream(mp3);
+    Decoder decoder = new Decoder();
     try {
       Header header;
       int frames = 0;
@@ -379,10 +394,12 @@ final class EdgeTtsProtocol {
         }
         short[] samples = buffer.getBuffer();
         int length = buffer.getBufferLength();
+        byte[] pcm = new byte[length * 2];
         for (int i = 0; i < length; i++) {
-          pcm.write(samples[i] & 0xFF);
-          pcm.write((samples[i] >> 8) & 0xFF);
+          pcm[2 * i] = (byte) (samples[i] & 0xFF);
+          pcm[2 * i + 1] = (byte) ((samples[i] >> 8) & 0xFF);
         }
+        onPcm.accept(pcm);
         bitstream.closeFrame();
         frames++;
       }
@@ -393,6 +410,99 @@ final class EdgeTtsProtocol {
     } catch (BitstreamException e) {
       throw new DecoderException("Edge TTS MP3 解码失败: " + e.getMessage(), e);
     }
-    return pcm.toByteArray();
+  }
+
+  /**
+   * 由 WebSocket 回调逐段投喂、供解码线程阻塞读取的字节流：没有数据时 read 阻塞，
+   * {@link #endOfInput()} 后返回 -1，{@link #fail(IOException)} 后唤醒读取方并抛出给定的异常。
+   */
+  static final class ChunkInputStream extends InputStream {
+
+    private final Deque<byte[]> chunks = new ArrayDeque<>();
+    private int headOffset;
+    private boolean eof;
+    private IOException failure;
+    private long totalBytes;
+
+    /** 投递一段音频字节；读取方会按投递顺序看到它们。 */
+    synchronized void feed(byte[] data) {
+      if (eof || data.length == 0) {
+        return;
+      }
+      chunks.addLast(data);
+      totalBytes += data.length;
+      notifyAll();
+    }
+
+    /** 上游已结束，读取方排空已投递的数据后读到结尾。 */
+    synchronized void endOfInput() {
+      eof = true;
+      notifyAll();
+    }
+
+    /** 上游中断，读取方立即失败。 */
+    synchronized void fail(IOException cause) {
+      if (!eof) {
+        failure = cause;
+        eof = true;
+        notifyAll();
+      }
+    }
+
+    /** 已投递的字节数。 */
+    synchronized long totalBytes() {
+      return totalBytes;
+    }
+
+    @Override
+    public int read() throws IOException {
+      byte[] one = new byte[1];
+      int read = read(one, 0, 1);
+      return read < 0 ? -1 : one[0] & 0xFF;
+    }
+
+    @Override
+    public int read(byte[] target, int offset, int length) throws IOException {
+      if (length == 0) {
+        return 0;
+      }
+      synchronized (this) {
+        while (chunks.isEmpty() && !eof) {
+          try {
+            wait(1000);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("等待 Edge TTS 音频流时被中断", e);
+          }
+        }
+        if (chunks.isEmpty()) {
+          if (failure != null) {
+            throw failure;
+          }
+          return -1;
+        }
+        byte[] head = chunks.peekFirst();
+        int available = head.length - headOffset;
+        int count = Math.min(available, length);
+        System.arraycopy(head, headOffset, target, offset, count);
+        headOffset += count;
+        if (headOffset == head.length) {
+          chunks.pollFirst();
+          headOffset = 0;
+        }
+        return count;
+      }
+    }
+
+    @Override
+    public int available() throws IOException {
+      synchronized (this) {
+        int buffered = -headOffset;
+        for (byte[] chunk : chunks) {
+          buffered += chunk.length;
+        }
+        return Math.max(0, buffered);
+      }
+    }
   }
 }

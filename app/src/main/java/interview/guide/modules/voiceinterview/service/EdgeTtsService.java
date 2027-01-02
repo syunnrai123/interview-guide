@@ -27,13 +27,16 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * 微软 Edge 在线语音合成（{@code EDGE_TTS} 协议）。
  *
  * 与 rany2/edge-tts 使用同一上游：免 API Key，每次合成经 WebSocket 直连并请求 MP3，
- * 再解码为播放器要求的 24 kHz 16 位单声道 PCM；握手 403 时按服务端时间校正
- * Sec-MS-GEC 后重试一次。失败时返回空数组（不抛异常），由上层按句跳过，与 {@link OpenAiTtsService} 一致。
+ * 音频帧一到就增量解码为播放器要求的 24 kHz 16 位单声道 PCM；握手 403 时按服务端时间校正
+ * Sec-MS-GEC 后重试一次。失败时返回空结果（不抛异常），由上层按句跳过，与 {@link OpenAiTtsService} 一致。
  */
 @Slf4j
 @Service
@@ -42,6 +45,8 @@ public class EdgeTtsService implements InterviewSpeechSynthesizer {
   /** 切换到 EDGE 协议但未选音色（voice 仍是 OpenAI 音色名）时的默认中文音色 */
   static final String DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural";
   static final String PROBE_TEXT = "你好";
+  /** 解码只处理已经到达的字节，正常情况下毫秒级结束；这只是异常路径下防止线程遗留的上限 */
+  private static final long DECODER_JOIN_TIMEOUT_MILLIS = 5_000;
   private static final long VOICE_CACHE_MILLIS = TimeUnit.HOURS.toMillis(1);
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final int HTTP_FORBIDDEN = 403;
@@ -107,37 +112,50 @@ public class EdgeTtsService implements InterviewSpeechSynthesizer {
   }
 
   @Override
-  public byte[] synthesize(String text) {
+  public boolean synthesizeStream(String text, Consumer<byte[]> onAudio) {
     if (text == null || text.isBlank()) {
-      return new byte[0];
+      return false;
     }
     try {
-      return synthesizeOrThrow(text);
+      synthesizeOrThrow(text, onAudio);
+      return true;
     } catch (Exception e) {
       // 异常消息均由本类或客户端构造，不含用户文本
       log.error("Edge TTS 合成失败（{} 字）", text.length(), e);
-      return new byte[0];
+      return false;
     }
   }
 
   byte[] synthesizeOrThrow(String text) throws Exception {
-    String escaped = EdgeTtsProtocol.escapeXml(EdgeTtsProtocol.removeIncompatibleCharacters(text));
-    String voice = EdgeTtsProtocol.normalizeVoice(resolveVoice(configuredVoice));
-    String rate = EdgeTtsProtocol.toRate(speed);
     ByteArrayOutputStream pcm = new ByteArrayOutputStream();
-    for (String chunk : EdgeTtsProtocol.splitTextByByteLength(escaped, EdgeTtsProtocol.MAX_REQUEST_BYTES)) {
-      pcm.write(synthesizeChunk(voice, rate, chunk));
-    }
+    synthesizeOrThrow(text, pcm::writeBytes);
     return pcm.toByteArray();
   }
 
-  private byte[] synthesizeChunk(String voice, String rate, String escapedChunk) throws Exception {
+  void synthesizeOrThrow(String text, Consumer<byte[]> onAudio) throws Exception {
+    String escaped = EdgeTtsProtocol.escapeXml(EdgeTtsProtocol.removeIncompatibleCharacters(text));
+    String voice = EdgeTtsProtocol.normalizeVoice(resolveVoice(configuredVoice));
+    String rate = EdgeTtsProtocol.toRate(speed);
+    for (String chunk : EdgeTtsProtocol.splitTextByByteLength(escaped, EdgeTtsProtocol.MAX_REQUEST_BYTES)) {
+      synthesizeChunk(voice, rate, chunk, onAudio);
+    }
+  }
+
+  private void synthesizeChunk(String voice, String rate, String escapedChunk, Consumer<byte[]> onAudio)
+      throws Exception {
+    AtomicBoolean emitted = new AtomicBoolean();
+    Consumer<byte[]> tracked = pcm -> {
+      emitted.set(true);
+      onAudio.accept(pcm);
+    };
     boolean drmRetried = false;
     while (true) {
       try {
-        return EdgeTtsProtocol.decodeMp3ToPcm16(requestAudio(voice, rate, escapedChunk));
+        synthesizeChunkOnce(voice, rate, escapedChunk, tracked);
+        return;
       } catch (EdgeTtsProtocol.ForbiddenException e) {
-        if (drmRetried) {
+        // 403 只出现在握手阶段；若已经产出音频就不能重试，否则同一段会重复
+        if (drmRetried || emitted.get()) {
           throw e;
         }
         drm.handleForbidden(e.serverDate());
@@ -146,7 +164,55 @@ public class EdgeTtsService implements InterviewSpeechSynthesizer {
     }
   }
 
-  private byte[] requestAudio(String voice, String rate, String escapedChunk) throws Exception {
+  /**
+   * 单段合成：音频帧一到就投喂给解码线程，解码出的 PCM 实时回调。
+   * 解码线程阻塞读取投喂的字节流，所以分片切在帧中间也能正确衔接。
+   */
+  private void synthesizeChunkOnce(String voice, String rate, String escapedChunk, Consumer<byte[]> onAudio)
+      throws Exception {
+    EdgeTtsProtocol.ChunkInputStream mp3 = new EdgeTtsProtocol.ChunkInputStream();
+    AtomicReference<Throwable> decodeFailure = new AtomicReference<>();
+    Thread decoder = Thread.ofVirtual().name("edge-tts-mp3-decoder").start(() -> {
+      try {
+        EdgeTtsProtocol.decodeMp3StreamToPcm16(mp3, onAudio);
+      } catch (Throwable t) {
+        decodeFailure.set(t);
+      }
+    });
+    try {
+      requestAudio(voice, rate, escapedChunk, mp3::feed);
+    } catch (Exception e) {
+      mp3.fail(new IOException("Edge TTS 音频流中断", e));
+      awaitDecoder(decoder);
+      throw e;
+    }
+    if (mp3.totalBytes() == 0) {
+      mp3.endOfInput();
+      awaitDecoder(decoder);
+      throw new IllegalStateException("Edge TTS 未返回音频，音色 " + voice + " 可能不可用");
+    }
+    mp3.endOfInput();
+    awaitDecoder(decoder);
+    Throwable failure = decodeFailure.get();
+    if (failure instanceof Exception exception) {
+      throw exception;
+    }
+    if (failure != null) {
+      throw new IllegalStateException("Edge TTS MP3 解码失败", failure);
+    }
+  }
+
+  /** 等待解码线程退出；它只处理已投递的字节，超时说明解码卡住，中断后不再等待。 */
+  private static void awaitDecoder(Thread decoder) throws InterruptedException {
+    decoder.join(DECODER_JOIN_TIMEOUT_MILLIS);
+    if (decoder.isAlive()) {
+      decoder.interrupt();
+      log.warn("Edge TTS MP3 解码线程未在 {} ms 内结束，已中断", DECODER_JOIN_TIMEOUT_MILLIS);
+    }
+  }
+
+  private void requestAudio(String voice, String rate, String escapedChunk, Consumer<byte[]> onAudio)
+      throws Exception {
     String url = webSocketUrl
         + "&ConnectionId=" + EdgeTtsProtocol.connectId()
         + "&Sec-MS-GEC=" + drm.generateSecMsGec()
@@ -159,15 +225,11 @@ public class EdgeTtsService implements InterviewSpeechSynthesizer {
     String ssml = EdgeTtsProtocol.ssmlMessage(EdgeTtsProtocol.connectId(), timestamp,
         EdgeTtsProtocol.mkSsml(voice, rate, escapedChunk));
 
-    CompletableFuture<byte[]> future = new CompletableFuture<>();
+    CompletableFuture<Void> future = new CompletableFuture<>();
     WebSocket webSocket = httpClient.newWebSocket(builder.build(),
-        new AudioStreamListener(future, speechConfig, ssml));
+        new AudioStreamListener(future, speechConfig, ssml, onAudio));
     try {
-      byte[] mp3 = future.get(requestTimeoutSeconds, TimeUnit.SECONDS);
-      if (mp3.length == 0) {
-        throw new IllegalStateException("Edge TTS 未返回音频，音色 " + voice + " 可能不可用");
-      }
-      return mp3;
+      future.get(requestTimeoutSeconds, TimeUnit.SECONDS);
     } catch (TimeoutException e) {
       webSocket.cancel();
       throw new TimeoutException("Edge TTS 合成超时（" + requestTimeoutSeconds + " 秒）");
@@ -287,18 +349,20 @@ public class EdgeTtsService implements InterviewSpeechSynthesizer {
     return voices;
   }
 
-  /** 单次合成的监听器：连上后发出配置与 SSML，收集音频帧直到 turn.end。 */
+  /** 单次合成的监听器：连上后发出配置与 SSML，音频帧一到就回调，直到 turn.end。 */
   static final class AudioStreamListener extends WebSocketListener {
 
-    private final CompletableFuture<byte[]> future;
+    private final CompletableFuture<Void> future;
     private final String speechConfig;
     private final String ssmlMessage;
-    private final ByteArrayOutputStream audio = new ByteArrayOutputStream();
+    private final Consumer<byte[]> onAudio;
 
-    AudioStreamListener(CompletableFuture<byte[]> future, String speechConfig, String ssmlMessage) {
+    AudioStreamListener(CompletableFuture<Void> future, String speechConfig, String ssmlMessage,
+        Consumer<byte[]> onAudio) {
       this.future = future;
       this.speechConfig = speechConfig;
       this.ssmlMessage = ssmlMessage;
+      this.onAudio = onAudio;
     }
 
     @Override
@@ -320,7 +384,7 @@ public class EdgeTtsService implements InterviewSpeechSynthesizer {
       if ("turn.end".equals(path)) {
         // 流结束时服务端还会补一个空帧，这里直接以已收到的音频为准
         webSocket.close(1000, "turn.end");
-        future.complete(audio.toByteArray());
+        future.complete(null);
       }
     }
 
@@ -335,7 +399,8 @@ public class EdgeTtsService implements InterviewSpeechSynthesizer {
         return;
       }
       if ("audio".equals(message.header("Path")) && message.payload().length > 0) {
-        audio.writeBytes(message.payload());
+        // 回调跑在 OkHttp 读线程上，只做非阻塞投递
+        onAudio.accept(message.payload());
       }
     }
 

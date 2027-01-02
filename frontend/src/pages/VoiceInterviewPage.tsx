@@ -27,6 +27,9 @@ type VoiceConfig = {
   interviewMode?: VoiceInterviewMode;
 };
 
+/** 片段排期相对音频时钟的提前量，覆盖渲染量程粒度与主线程抖动 */
+const CHUNK_SCHEDULE_LEAD_SECONDS = 0.03;
+
 export default function VoiceInterviewPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -94,11 +97,10 @@ export default function VoiceInterviewPage() {
   const lastAiCommittedTextRef = useRef('');
   const pendingAiTextCommitRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const audioPlaybackWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Chunked audio playback refs
+  // Chunked audio playback refs：片段按 AudioContext 时钟精确排期，块与块首尾相接
   const audioContextRef = useRef<AudioContext | null>(null);
-  const chunkQueueRef = useRef<AudioBuffer[]>([]);
-  const isChunkPlayingRef = useRef(false);
-  const chunkPlaybackSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const scheduledSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const nextChunkStartRef = useRef(0);
   const drainCheckRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Ref to track latest aiText for async callbacks (avoids stale closure)
   const aiTextRef = useRef('');
@@ -195,27 +197,31 @@ export default function VoiceInterviewPage() {
     return audioContextRef.current;
   }, []);
 
-  const playNextChunk = useCallback(() => {
-    if (chunkQueueRef.current.length === 0) {
-      isChunkPlayingRef.current = false;
-      return;
-    }
-    isChunkPlayingRef.current = true;
+  /** 片段一到就排到音频时钟上：接在上一块结束时刻之后，不靠 onended 接力，块间没有调度空隙 */
+  const scheduleAudioBuffer = useCallback((buffer: AudioBuffer) => {
     const ctx = getAudioContext();
     if (ctx.state === 'suspended') {
-      ctx.resume();
+      void ctx.resume();
     }
-    const buffer = chunkQueueRef.current.shift()!;
+    const startAt = Math.max(ctx.currentTime + CHUNK_SCHEDULE_LEAD_SECONDS, nextChunkStartRef.current);
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(ctx.destination);
-    chunkPlaybackSourceRef.current = source;
+    source.start(startAt);
+    nextChunkStartRef.current = startAt + buffer.duration;
+    scheduledSourcesRef.current.add(source);
     source.onended = () => {
-      chunkPlaybackSourceRef.current = null;
-      playNextChunk();
+      scheduledSourcesRef.current.delete(source);
     };
-    source.start(0);
   }, [getAudioContext]);
+
+  const stopChunkPlayback = useCallback(() => {
+    for (const source of scheduledSourcesRef.current) {
+      source.stop();
+    }
+    scheduledSourcesRef.current.clear();
+    nextChunkStartRef.current = 0;
+  }, []);
 
   const scheduleChunkDrainCompletion = useCallback(() => {
     const startedAt = Date.now();
@@ -224,9 +230,10 @@ export default function VoiceInterviewPage() {
       clearInterval(drainCheckRef.current);
     }
     drainCheckRef.current = setInterval(() => {
-      if (chunkQueueRef.current.length === 0 && !isChunkPlayingRef.current) {
+      if (scheduledSourcesRef.current.size === 0) {
         clearInterval(drainCheckRef.current!);
         drainCheckRef.current = null;
+        nextChunkStartRef.current = 0;
         setAiSpeaking(false);
         setSubmitting(false);
         clearPendingAiTextCommit();
@@ -235,11 +242,12 @@ export default function VoiceInterviewPage() {
       } else if (Date.now() - startedAt > maxDrainWaitMs) {
         clearInterval(drainCheckRef.current!);
         drainCheckRef.current = null;
+        stopChunkPlayback();
         setAiSpeaking(false);
         setSubmitting(false);
       }
     }, 100);
-  }, [clearPendingAiTextCommit, commitAiMessage, setAiSpeaking, setSubmitting]);
+  }, [clearPendingAiTextCommit, commitAiMessage, setAiSpeaking, setSubmitting, stopChunkPlayback]);
 
   const handleAudioChunk = useCallback((base64Wav: string, _index: number, isLast: boolean) => {
     try {
@@ -261,10 +269,7 @@ export default function VoiceInterviewPage() {
       const audioBuffer = ctx.createBuffer(1, float32.length, 24000);
       audioBuffer.getChannelData(0).set(float32);
 
-      chunkQueueRef.current.push(audioBuffer);
-      if (!isChunkPlayingRef.current) {
-        playNextChunk();
-      }
+      scheduleAudioBuffer(audioBuffer);
 
       setAiSpeaking(true);
 
@@ -274,7 +279,7 @@ export default function VoiceInterviewPage() {
     } catch (e) {
       console.error('[ChunkAudio] Decode/play error:', e);
     }
-  }, [getAudioContext, playNextChunk, scheduleChunkDrainCompletion, setAiSpeaking]);
+  }, [getAudioContext, scheduleAudioBuffer, scheduleChunkDrainCompletion, clearPendingAiTextCommit, setAiSpeaking]);
 
   // Load skills for template name display
   useEffect(() => {
@@ -302,7 +307,7 @@ export default function VoiceInterviewPage() {
         realtimeClientRef.current = null;
       }
       clearAudioPlaybackWatchdog();
-      chunkPlaybackSourceRef.current?.stop();
+      stopChunkPlayback();
       audioContextRef.current?.close();
       if (drainCheckRef.current) {
         clearInterval(drainCheckRef.current);
@@ -317,7 +322,7 @@ export default function VoiceInterviewPage() {
         });
       }
     };
-  }, [clearAudioPlaybackWatchdog, clearPendingAiTextCommit, sessionId]);
+  }, [clearAudioPlaybackWatchdog, clearPendingAiTextCommit, sessionId, stopChunkPlayback]);
 
   // Start interview timer
   useEffect(() => {
@@ -455,7 +460,8 @@ export default function VoiceInterviewPage() {
       }
       aiAudioPendingRef.current = isFinal;
       setAiText(normalized);
-      setAiSpeaking(true);
+      // 文本到达只说明回答在生成，声音还没出来：这里只锁操作，isAiSpeaking 留给首个音频片段
+      setSubmitting(true);
       if (!isFinal) {
         return;
       }
@@ -896,7 +902,7 @@ export default function VoiceInterviewPage() {
         : isAiSpeaking
           ? '面试官正在回答...'
           : isSubmitting
-            ? '正在思考...'
+            ? (aiText ? '正在生成回答...' : '正在思考...')
             : isRecording
               ? '正在聆听，说完后点击提交回答...'
               : '点击麦克风开始发言';
@@ -909,7 +915,7 @@ export default function VoiceInterviewPage() {
     : isAiSpeaking
       ? '面试官正在回答...'
       : isSubmitting
-        ? '正在思考...'
+        ? (aiText ? '正在生成回答...' : '正在思考...')
         : connectionStatus !== 'connected'
           ? '正在连接服务器'
           : !isAsrReady
