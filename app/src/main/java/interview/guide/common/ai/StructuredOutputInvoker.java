@@ -115,6 +115,8 @@ public class StructuredOutputInvoker {
         Logger log
     ) {
         var call = chatClient.prompt()
+            // schema 校验 advisor 直接读取响应原文，必须先剥掉代码围栏/思考标签再交给它校验
+            .advisors(StructuredOutputTextCleanAdvisor.INSTANCE)
             .system(systemPrompt)
             .user(userPrompt)
             .call();
